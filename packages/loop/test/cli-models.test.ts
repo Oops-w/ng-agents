@@ -1,5 +1,8 @@
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { fastRecommendation, launchChoice, parseAgyModels, parseClaudeModels, parseCodexModels, preferredEffort, recommendFast, sortEfforts, type CliModelInfo } from "../src/cli/models";
+import { fastRecommendation, launchChoice, listCliModels, parseAgyModels, parseClaudeModels, parseCodexModels, preferredEffort, recommendFast, sortEfforts, type CliModelInfo } from "../src/cli/models";
 
 // The model lists as each CLI reports them (fixtures written after their real output shapes). No CLI is launched.
 
@@ -285,5 +288,50 @@ describe("the fast tier's automatic choice", () => {
     expect(fastRecommendation({ models, recommended: top, recommendedFast: { model: "general-9", effort: "low" } })).toEqual({ model: "general-9", effort: "low" });
     expect(fastRecommendation({ models: [], recommended: null, recommendedFast: null })).toBeNull();
     expect(fastRecommendation({ models, recommended: top })).toEqual({ model: "flagship-9", effort: "medium" });
+  });
+});
+
+describe("Claude Code: the throw-away initialize process", () => {
+  // A stand-in CLI: answers `initialize`, then on stdin EOF records that it exited on its own. Run with node.
+  const fake = (dir: string, onEof: "exit" | "hang") => {
+    const bin = join(dir, `fake-claude-${onEof}`);
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const { writeFileSync } = require("node:fs");
+process.stdin.once("data", () => {
+  const response = { models: [{ value: "opus", displayName: "Opus", supportedEffortLevels: ["high"] }] };
+  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "ng-models", response } }) + "\\n");
+});
+process.stdin.on("end", () => {
+  ${onEof === "exit" ? `writeFileSync(${JSON.stringify(join(dir, "exited-on-eof"))}, "1"); process.exit(0);` : "setInterval(() => {}, 1000);"}
+});
+process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(join(dir, "got-sigterm"))}, "1"); process.exit(143); });
+`,
+    );
+    chmodSync(bin, 0o755);
+    return bin;
+  };
+  const waitFor = async (path: string, ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end; ) {
+      if (existsSync(path)) return true;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return existsSync(path);
+  };
+
+  it("is not killed after answering: stdin is closed and it exits on its own (a login refresh in flight is not cut)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ng-claude-probe-"));
+    const cat = await listCliModels("claude", { bin: fake(dir, "exit"), exitGraceMs: 5_000 });
+    expect(cat.models.map((m) => m.id)).toEqual(["opus"]);
+    expect(await waitFor(join(dir, "exited-on-eof"), 3_000)).toBe(true);
+    expect(existsSync(join(dir, "got-sigterm"))).toBe(false);
+  });
+
+  it("one that does not exit after answering is terminated once the grace period is over", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ng-claude-probe-"));
+    await listCliModels("claude", { bin: fake(dir, "hang"), exitGraceMs: 200 });
+    expect(existsSync(join(dir, "got-sigterm"))).toBe(false);
+    expect(await waitFor(join(dir, "got-sigterm"), 3_000)).toBe(true);
   });
 });

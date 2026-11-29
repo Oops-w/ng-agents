@@ -366,7 +366,7 @@ export function createKernel(opts: KernelOptions = {}): Kernel {
   async function startRuntime() {
     // Refresh already-materialized persistent prefixes in parent order after a new release or an offline skill edit.
     for (const c of cells.list({status:["active","paused"]}).sort((a,b)=>a.depth-b.depth)) context.refreshPrefixSync(c.id);
-    for (const runner of cliRunners) modelSettingsOf(runner)?.warm();
+    for (const runner of runnerSettings.listedUnprompted()) modelSettingsOf(runner)?.warm();
     // A previous process's in-flight Runs died with it; their batches go back to the queue (one attempt each).
     inbox.recoverClaimsSync({ ownerAlive: isCliOwnerAlive, reason: "recovered at startup: the previous kernel stopped during this run" });
     try {

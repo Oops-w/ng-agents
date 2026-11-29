@@ -117,8 +117,17 @@ export function createModelSwitch(kernel: ModelSwitchKernel): ModelSwitch {
   async function view(opts: { refresh?: boolean } = {}): Promise<ModelsDTO> {
     const s = settings();
     if (!s) return NONE;
+    // Same rule as the kernel's listedUnprompted: Claude Code is asked unprompted only while work goes to it, because
+    // a throw-away Claude Code process can spend the owner's login (see claudeInitialize). Otherwise it shows the list
+    // it has until an explicit refresh.
+    const inUse = new Set<RunnerDTO>([s.engine]);
+    for (const role of CELL_ROLES) {
+      const runner = kernel.effectiveRunnerForRole?.(role)?.runner;
+      if (runner) inUse.add(runner);
+    }
     const targets = new Map<RunnerDTO, ModelSettings>([[s.engine, s]]);
     for (const r of kernel.cliRunners) {
+      if (!opts.refresh && r === "claude" && !inUse.has(r)) continue;
       const ms = settings(r);
       if (ms) targets.set(r, ms);
     }

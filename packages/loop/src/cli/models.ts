@@ -210,6 +210,8 @@ export interface ListCliModelsOptions {
   /** Base environment (default process.env); filtered like a cell's CLI process. */
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
+  /** How long a Claude Code process that has answered may take to exit on its own before it is killed. */
+  exitGraceMs?: number;
   now?: () => number;
 }
 
@@ -222,18 +224,38 @@ function run(bin: string, args: string[], env: Record<string, string>, timeoutMs
   });
 }
 
-/** One `initialize` control request to a throw-away Claude Code process; nothing is sent to a model. */
-function claudeInitialize(bin: string, env: Record<string, string>, timeoutMs: number): Promise<unknown> {
+/**
+ * One `initialize` control request to a throw-away Claude Code process; nothing is sent to a model.
+ *
+ * Once it has answered, the process is let go (stdin closed) and killed only if it is still running `exitGraceMs`
+ * later. Never kill it outright: a Claude Code process that starts with an expired access token refreshes the owner's
+ * login in its first seconds, and the refresh token is single-use. Killed after the server rotated it but before the
+ * new pair was saved, the process leaves only the spent token on disk and the owner's next session says
+ * "Login expired · Please run /login".
+ */
+function claudeInitialize(bin: string, env: Record<string, string>, timeoutMs: number, exitGraceMs: number): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"], { env, cwd: tmpdir(), stdio: ["pipe", "pipe", "pipe"] });
     let buf = "";
     let err = "";
     let done = false;
+    const running = () => child.exitCode === null && child.signalCode === null;
+    const letGo = () => {
+      child.stdin.end();
+      const term = setTimeout(() => running() && child.kill("SIGTERM"), exitGraceMs);
+      const kill = setTimeout(() => running() && child.kill("SIGKILL"), exitGraceMs + 5_000);
+      term.unref?.();
+      kill.unref?.();
+      child.once("exit", () => {
+        clearTimeout(term);
+        clearTimeout(kill);
+      });
+    };
     const finish = (fn: () => void) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      child.kill("SIGKILL");
+      letGo();
       fn();
     };
     const timer = setTimeout(() => finish(() => reject(new Error(`${bin} did not answer the model list request within ${timeoutMs}ms`))), timeoutMs);
@@ -270,7 +292,7 @@ export async function listCliModels(engine: CliEngine, opts: ListCliModelsOption
   const env = cliEnvironment(opts.env ?? process.env);
   const timeoutMs = opts.timeoutMs ?? 45_000;
   let list: ParsedModels;
-  if (engine === "claude") list = parseClaudeModels(await claudeInitialize(bin, env, timeoutMs));
+  if (engine === "claude") list = parseClaudeModels(await claudeInitialize(bin, env, timeoutMs, opts.exitGraceMs ?? 10_000));
   else if (engine === "codex") list = parseCodexModels(JSON.parse(await run(bin, ["debug", "models"], env, timeoutMs)));
   else list = parseAgyModels(await run(bin, ["models"], env, timeoutMs));
   if (list.models.length === 0) throw new Error(`${bin} listed no models`);

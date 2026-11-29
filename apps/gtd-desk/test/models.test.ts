@@ -450,6 +450,33 @@ describe("runner selection", () => {
     await restarted.server.close();
   });
 
+  it("an enabled Claude Code no work goes to is not started for its models, until an explicit refresh or a role takes it", async () => {
+    // A throw-away Claude Code process can spend the owner's login (see claudeInitialize), so nothing starts one unasked.
+    const clock = new ManualClock(T0);
+    const calls: Record<CliEngine, number> = { claude: 0, codex: 0, agy: 0 };
+    const fetch = async (engine: CliEngine): Promise<CliModelCatalog> => {
+      calls[engine]++;
+      return { engine, models: [OPUS, SONNET], recommended: { model: "opus", effort: "xhigh" }, fetchedAt: clock.now() };
+    };
+    const d = await bootDesk({
+      clock,
+      env: { NG_AGENT_RUNNERS: "codex,claude", NG_CLAUDE_BIN: "/nonexistent/claude", NG_CODEX_BIN: "/nonexistent/codex" },
+      detectCli: () => true,
+      kernel: { modelSwitch: { fetch } },
+    });
+    expect(d.kernel.agentBackend).toBe("codex");
+    await d.kernel.describeRunnerOptions();
+    const view = await d.get<ModelsDTO>("/api/models");
+    expect(calls).toMatchObject({ codex: 1, claude: 0 });
+    expect(Object.keys(view.catalogs).sort()).toEqual(["claude", "codex"]);
+    await d.get<ModelsDTO>("/api/models?refresh=1");
+    expect(calls.claude).toBe(1);
+    clock.advance(31 * 60_000);
+    expect((await put(d, { role: "checker", mode: "custom", runner: "claude" })).status).toBe(200);
+    await d.get<ModelsDTO>("/api/models");
+    expect(calls.claude).toBe(2);
+  });
+
   it("caches catalogue fetch failures within cooldown so describeRunnerOptions does not repeatedly block", async () => {
     const clock = new ManualClock(T0);
     const calls: Record<CliEngine, number> = { claude: 0, codex: 0, agy: 0 };

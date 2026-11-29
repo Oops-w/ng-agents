@@ -298,6 +298,21 @@ export function createRunnerSettings(opts: {
     return current;
   }
 
+  /**
+   * The runners whose models are asked for unprompted: at start, and for the agents' runner descriptions. Asking starts
+   * the CLI. Claude Code is asked only while work goes to it (the default runner or a role's runner), because a
+   * throw-away Claude Code process can spend the owner's login (see `claudeInitialize` in @ng/loop). Otherwise it is
+   * asked only on an explicit refresh or a request that names it. Every other runner is always asked.
+   */
+  function listedUnprompted(): CliEngine[] {
+    const used = new Set<CliEngine>(current ? [current] : []);
+    for (const role of CELL_ROLES) {
+      const sel = activeRole(role);
+      if (sel.mode === "custom") used.add(sel.runner);
+    }
+    return runners.filter((engine) => engine !== "claude" || used.has(engine));
+  }
+
   function choiceWithLabel(engine: CliEngine, choice: CliModelChoice | null): (CliModelChoice & { label: string }) | null {
     if (!choice) return null;
     const label = modelSettings(engine)?.view().catalog?.models.find((m) => m.id === choice.model)?.label ?? choice.model;
@@ -384,6 +399,7 @@ export function createRunnerSettings(opts: {
   return {
     get current() { return current; },
     engineFor,
+    listedUnprompted,
     effectiveForRole,
     effectiveForSpec,
     resolveRunModel,
@@ -437,8 +453,11 @@ export function createRunnerSettings(opts: {
     },
     async describe(): Promise<string> {
       if (runners.length === 0) return "No CLI runner overrides are available. Leave runner, model and effort unset.";
+      const listed = listedUnprompted();
       const lists = await Promise.all(runners.map(async (engine) => {
-        const models = (await catalog(engine, DESCRIBE_WAIT_MS))?.models ?? [];
+        // A runner not asked unprompted shows the list it already has, if any, instead of starting its CLI.
+        const list = listed.includes(engine) ? await catalog(engine, DESCRIBE_WAIT_MS) : modelSettings(engine)?.view().catalog;
+        const models = list?.models ?? [];
         const choices = models.map(({ id, efforts }) => `${JSON.stringify(id)}${efforts.length ? ` (effort: ${efforts.map((effort) => JSON.stringify(effort)).join(", ")})` : ""}`);
         return `- ${engine}: ${choices.join("; ") || "model list unavailable, omit model and effort"}`;
       }));
