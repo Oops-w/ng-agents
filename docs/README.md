@@ -2,6 +2,7 @@
 
 | 文档 | 阅读时机 |
 | --- | --- |
+| [配置、多引擎与安全说明](configuration.md) | 调整环境变量、Runner / 模型层级默认配置或核对安全边界 |
 | [产品原则](01-principles/01-product-principles.md)、[内核原则](01-principles/02-kernel-principles.md)、[宿主与权限](01-principles/03-safety-and-boundaries.md) | 确定产品行为和实现边界 |
 | [系统运行机制](02-workflows/00-system-mechanics.md) | 调整队列、回合、角色与投影 |
 | [缺陷台账](03-bugs/README.md) | 回溯问题、验证修复 |
