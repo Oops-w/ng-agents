@@ -89,6 +89,8 @@ class OpenCodeDriver implements CliDriver {
     if (req.session?.mode === "resume") this.sessionProbe = {
       // V2's run --session creates the given ID if it has disappeared. Check it before sending the resume-only tail.
       argv: [req.bin, "api", "--standalone", "GET", `/api/session/${encodeURIComponent(req.session.id)}`],
+      env: { OPENCODE_DISABLE_MODELS_FETCH: "1" },
+      timeoutMs: 15_000,
       isMissing(line) {
         try { return isMissingSession(JSON.parse(line)); } catch { return false; }
       },
@@ -171,6 +173,7 @@ class OpenCodeDriver implements CliDriver {
       }
       return [{ type: "turn_end", ok: false, error: message }];
     }
+    if (this.#reason === "content-filter") return [{ type: "turn_end", ok: false, refused: true }];
     if (code !== 0) return [{ type: "turn_end", ok: false, error: `exited with code ${code ?? signal}` }];
     if (this.#reason === "stop") return [{ type: "turn_end", ok: true }];
     return [{ type: "turn_end", ok: false, error: this.#reason ? `OpenCode stopped at step finish "${this.#reason}"` : "OpenCode exited without a terminal step" }];

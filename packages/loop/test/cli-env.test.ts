@@ -106,6 +106,8 @@ it("prefers explicit OpenCode binaries, then PATH, then an executable in the ins
   const env = { HOME: home, PATH: onPath.dir };
   expect(resolveCliBin("opencode", { env })).toBe(onPath.bin);
   expect(resolveCliBin("opencode", { env: { ...env, PATH: "/usr/bin:/bin" } })).toBe(native.bin);
+  expect(resolveCliBin("opencode", { env: { ...env, PATH: ":" } })).toBe(native.bin);
+  expect(cliEnvironment({ PATH: `:${onPath.dir}:` }, { engine: "opencode" }).PATH).toBe(onPath.dir);
   expect(resolveCliBin("opencode", { env: { ...env, NG_OPENCODE_BIN: "/override" } })).toBe("/override");
   expect(resolveCliBin("opencode", { bin: "/programmatic", env: { ...env, NG_OPENCODE_BIN: "/override" } })).toBe("/programmatic");
   expect(detectCli("opencode", { env })).toBe("9.9.9");
@@ -130,4 +132,10 @@ it("does not advertise an OpenCode version that can ignore the isolation policy"
   const bin = join(dir, "old-opencode");
   writeFileSync(bin, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'opencode v2.2.2'\n", { mode: 0o755 });
   expect(detectCli("opencode", { bin, env: { HOME: dir } })).toBeNull();
+});
+
+it("accepts a supported OpenCode version reported with two components", () => {
+  const bin = join(dir, "opencode-short-version");
+  writeFileSync(bin, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'opencode v2.5'\n", { mode: 0o755 });
+  expect(detectCli("opencode", { bin, env: { HOME: dir } })).toBe("2.5");
 });

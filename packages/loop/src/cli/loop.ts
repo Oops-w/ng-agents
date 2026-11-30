@@ -340,6 +340,7 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
     let completedTurns = 0;
     let callCounter = 0;
     let leg = 0;
+    let witnessedSessionId: string | undefined;
     const live: { proc: CliProcess | null; driver: CliDriver | null; legTurns: number; turnSteps: number } = {
       proc: null,
       driver: null,
@@ -731,26 +732,32 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
       const procEnv = d.env ? { ...env, ...d.env } : env;
       const registration = opts.processRegistry ? { registry: { ...opts.processRegistry, runId, cellId } } : {};
       const probe = d.sessionProbe;
-      if (probe) {
+      if (probe && (legNo === 1 || req.session?.id !== witnessedSessionId)) {
         let missing = false;
+        let timedOut = false;
         const proc = spawnCli(probe.argv, {
-          cwd: req.cwd, env: procEnv, killGraceMs, ...registration,
+          cwd: req.cwd, env: { ...procEnv, ...probe.env }, killGraceMs, ...registration,
           onLine: (line) => { missing ||= probe.isMissing(line); },
         });
         live.proc = proc;
         proc.endInput();
         if (stopReason) killNow();
-        const exit = await proc.exited;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          void proc.kill(killGraceMs);
+        }, probe.timeoutMs);
+        timer.unref();
+        const exit = await proc.exited.finally(() => clearTimeout(timer));
         live.proc = null;
-        if (missing) {
+        if (missing && !timedOut) {
           state.resumeFailed = "OpenCode session no longer exists";
           state.relaunchItems = [...promptItems];
           return state;
         }
-        if (stopReason || exit.code !== 0) {
+        if (stopReason || timedOut || exit.code !== 0) {
           // A failed check is not evidence of a deleted session. Keep the old ID and retry the input normally.
           state.sawSession = true;
-          state.turnError = `session check exited with code ${exit.code ?? exit.signal}`;
+          state.turnError = timedOut ? `session check timed out after ${probe.timeoutMs} ms` : `session check exited with code ${exit.code ?? exit.signal}`;
           state.stderr = proc.stderrTail();
           return state;
         }
@@ -862,6 +869,7 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
           case "session":
             releaseParent?.();
             state.sawSession = true;
+            witnessedSessionId = e.sessionId;
             if (e.model) sessionModel = e.model;
             if (sessionId !== e.sessionId) {
               sessionId = e.sessionId;

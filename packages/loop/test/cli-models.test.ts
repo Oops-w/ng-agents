@@ -345,26 +345,52 @@ describe("OpenCode model discovery", () => {
       { providerID: "disabled", id: "no", enabled: false },
     ] });
     expect(list.models).toEqual([
-      { id: "opencode/v4-flash-free", label: "Flash", efforts: ["low", "high"] },
-      { id: "anthropic/claude-opus", label: "Opus", efforts: ["High", "max", "Custom"] },
+      { id: "opencode/v4-flash-free", label: "Flash (opencode)", efforts: ["low", "high"] },
+      { id: "anthropic/claude-opus", label: "Opus (anthropic)", efforts: ["High", "max", "Custom"] },
     ]);
     expect(list.recommended).toEqual({ model: "anthropic/claude-opus", effort: "High" });
     expect(list.recommendedFast).toEqual({ model: "opencode/v4-flash-free", effort: "low" });
     expect(launchChoice("opencode", list.recommended!)).toEqual({ model: "anthropic/claude-opus", effort: "High" });
   });
 
-  it("waits for the private server's model snapshot, never sends an inference request and reaps the process", async () => {
+  it.each([
+    { variants: ["high", "none"], sorted: ["none", "high"], strong: "high", fast: "none" },
+    { variants: ["thinking", "none"], sorted: ["none", "thinking"], strong: "thinking", fast: "none" },
+    { variants: ["xhigh", "high", "low", "none"], sorted: ["none", "low", "high", "xhigh"], strong: "xhigh", fast: "low" },
+    { variants: ["none"], sorted: ["none"], strong: "none", fast: "none" },
+  ])("orders $variants and picks $strong for strong, $fast for fast", ({ variants, sorted, strong, fast }) => {
+    const model = "vendor/model";
+    const list = parseOpenCodeModels({ data: [{ providerID: "vendor", id: "model", name: "Model", variants: variants.map((id) => ({ id })) }] });
+    expect(list.models).toEqual([{ id: model, label: "Model", efforts: sorted }]);
+    expect(list.recommended).toEqual({ model, effort: strong });
+    expect(list.recommendedFast).toEqual({ model, effort: fast });
+  });
+
+  it("qualifies multi-provider names and uses the full ID for duplicates within a provider", () => {
+    const list = parseOpenCodeModels({ data: [
+      { providerID: "opencode", id: "same-1", name: "Same" },
+      { providerID: "opencode", id: "same-2", name: "Same" },
+      { providerID: "opencode-go", id: "same", name: "Same" },
+      { providerID: "opencode-go", id: "other", name: "Other" },
+    ] });
+    expect(list.models.map((m) => m.label)).toEqual(["Same (opencode/same-1)", "Same (opencode/same-2)", "Same (opencode-go)", "Other (opencode-go)"]);
+  });
+
+  it.each(["sse", "missing", "plain"])("reads the settled model list with %s event support and reaps the process", async (mode) => {
     const dir = mkdtempSync(join(tmpdir(), "ng-models-opencode-test-"));
     try {
       const fake = installFakeCli(dir, "opencode");
-      const catalog = await listCliModels("opencode", { bin: fake.bin, env: fake.env });
+      const catalog = await listCliModels("opencode", { bin: fake.bin, env: { ...fake.env, FAKECLI_OPENCODE_EVENT: mode } });
       expect(catalog).toMatchObject({
         engine: "opencode", recommended: { model: "opencode-go/probe-pro", effort: "xhigh" },
         recommendedFast: { model: "opencode/probe-flash-free", effort: "low" },
       });
       expect(fake.launches()).toEqual([["serve", "--hostname", "127.0.0.1", "--port", "0"]]);
       const requests = fake.log().filter((e) => e.type === "model_api");
-      expect(requests).toHaveLength(2);
+      expect(requests.map((e) => e["snapshot"])).toEqual([mode === "sse" ? "unsettled" : "empty", "final"]);
+      expect(fake.log().filter((e) => ["model_events", "model_api", "model_settled"].includes(e.type)).map((e) => e.type))
+        .toEqual(mode === "sse" ? ["model_events", "model_api", "model_settled", "model_api"] : ["model_events", "model_api", "model_api"]);
+      expect(catalog.models.map((m) => m.id)).toEqual(["opencode/probe-flash-free", "opencode-go/probe-pro"]);
       expect(requests[0]?.policies).toEqual([{ action: "mcp.use", resource: "*", effect: "deny" }, { action: "plugin.use", resource: "*", effect: "deny" }]);
       expect(existsSync(String(requests[0]?.location))).toBe(false);
       expect(() => process.kill(requests[0]!.pid, 0)).toThrow();

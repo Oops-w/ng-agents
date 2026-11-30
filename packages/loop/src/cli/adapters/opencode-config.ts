@@ -15,7 +15,7 @@ export function openCodeIsolation(server?: string) {
   ];
 }
 
-const PROVIDER_KEYS = ["providers", "provider", "model", "small_model", "enabled_providers", "disabled_providers"];
+const PROVIDER_KEYS = ["providers", "provider", "model", "small_model", "enabled_providers", "disabled_providers", "websearch"];
 const PROVIDER_ACTIONS = ["provider.use", "integration.use", "integration.connect", "websearch.use"];
 
 function providerPolicies(value: unknown) {
@@ -36,7 +36,7 @@ function providerConfig(path: string): Record<string, unknown> | undefined {
   }
 
   const errors: ParseError[] = [];
-  const doc = asRecord(parse(source, errors, { allowTrailingComma: true }));
+  const doc = asRecord(parse(source, errors, { allowTrailingComma: true, allowEmptyContent: true }));
   if (errors.length) throw new Error(`Cannot read OpenCode provider settings: invalid JSONC in ${path}`);
   const copy = Object.fromEntries(PROVIDER_KEYS.filter((key) => key in doc).map((key) => [key, doc[key]]));
   const policies = [...providerPolicies(asRecord(doc["experimental"])["policies"]), ...providerPolicies(doc["policies"])];

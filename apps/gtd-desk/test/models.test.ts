@@ -642,6 +642,6 @@ it("switches Desk to OpenCode's real protocol fixture and exposes native model v
   expect(m).toMatchObject({ engine: "opencode", runners: ["opencode"], recommended: { model: "opencode-go/probe-pro", effort: "xhigh" } });
   const valid = await put(d, { engine: "opencode", tier: "strong", mode: "fixed", model: "opencode/probe-flash-free", effort: "high" });
   expect(valid.status).toBe(200);
-  expect((await d.get<StatusDTO>("/api/status")).model).toBe("Probe Flash Free · high");
+  expect((await d.get<StatusDTO>("/api/status")).model).toBe("Probe Flash Free (opencode) · high");
   expect((await put(d, { engine: "opencode", tier: "fast", mode: "fixed", model: "opencode/probe-flash-free", effort: "max" })).status).toBe(400);
 });

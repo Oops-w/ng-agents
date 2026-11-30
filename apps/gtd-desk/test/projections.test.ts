@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { gtdKeys } from "@ng/presets";
 import { subjectKeys } from "@ng/protocol";
 import { DEFAULT_SETTINGS, inputOf, projectActivity, projectRadar, projectReview, projectSources, projectStatus, SENSOR_SUGGESTION_PREFIX, SKILL_SUGGESTION_PREFIX } from "../src/server/projections";
-import { projectTopology } from "../src/server/projections/agent-topology";
+import { personLabel, projectTopology } from "../src/server/projections/agent-topology";
 import { callBrief, toolSummary } from "../src/server/projections/agent-tool-summaries";
 import { topBallOwner } from "../src/server/projections/radar";
 import { cronText } from "../src/server/projections/sources";
@@ -287,4 +287,10 @@ it("summarizes OpenCode's native read/edit/shell and keeps a command failure vis
   expect(callBrief({ filePath: `${cwd}/notes.md` })).toBe(`${cwd}/notes.md`);
   expect(toolSummary(steps.map(({ name, input, ok }, seq) => ({ seq, name, brief: callBrief(input), ok, output: "", at: 0, spillUri: null, durationMs: null })), inputs, cwd))
     .toBe("执行了 4 步操作：读取 notes.md · 修改 draft.md · 运行 pnpm test（失败） · 查资料 1 次");
+});
+
+
+it("shows the label of an external assistant identifying itself as OpenCode", async () => {
+  const { kernel } = await bootDesk();
+  expect(personLabel(kernel, "agent:opencode")).toBe("你（经 OpenCode）");
 });

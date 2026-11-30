@@ -402,7 +402,10 @@ describe("OpenCode v2 adapter", () => {
     expect(opencodeAdapter().mcpToolName("ng", "read_state")).toBe("ng_read_state");
     expect(driver.argv).toEqual(["opencode", "run", "--standalone", "--archived", "--format", "json", "--thinking", "--agent", "ng-runner", "--title", "ng-agents", "--model", "opencode/example#high", "--session", "ses_1"]);
     expect(opencodeArgs({ ...req, model: undefined, session: { id: "ses_1", mode: "fork" } })).not.toContain("--session");
-    expect(driver.sessionProbe?.argv).toEqual(["opencode", "api", "--standalone", "GET", "/api/session/ses_1"]);
+    expect(driver.sessionProbe).toMatchObject({
+      argv: ["opencode", "api", "--standalone", "GET", "/api/session/ses_1"],
+      env: { OPENCODE_DISABLE_MODELS_FETCH: "1" }, timeoutMs: 15_000,
+    });
     const file = driver.env?.OPENCODE_CONFIG!;
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(driver.env).toMatchObject({ PWD: ROOT, OPENCODE_DISABLE_PROJECT_CONFIG: "1" });
@@ -437,6 +440,7 @@ describe("OpenCode v2 adapter", () => {
       // OpenCode's project and user configs can be JSONC.
       "providers": { "local": { "settings": { "apiKey": "{file:keys/local}", "baseURL": "{env:LOCAL_BASE}" } } },
       "model": "local/primary",
+      "websearch": { "local": { "apiKey": "{env:SEARCH_KEY}" } },
       "mcp": { "servers": { "ng-desk": {} } },
       "policies": [
         {"action":"mcp.use","resource":"*","effect":"allow"},
@@ -454,8 +458,25 @@ describe("OpenCode v2 adapter", () => {
     expect(JSON.parse(readFileSync(staged, "utf8"))).toEqual({
       providers: { local: { settings: { apiKey: `{file:${config}/keys/local}`, baseURL: "{env:LOCAL_BASE}" } } },
       model: "local/primary",
+      websearch: { local: { apiKey: "{env:SEARCH_KEY}" } },
       policies: [{ action: "provider.use", resource: "vendor", effect: "deny" }],
     });
+  });
+
+  it.each(["", "  \n", "// Just a comment\n /* nothing */"])("ignores a config with no JSONC value (%j)", (source) => {
+    const home = mkdtempSync(join(tmpRoot, "open-empty-"));
+    const config = join(home, "opencode");
+    mkdirSync(config);
+    writeFileSync(join(config, "opencode.jsonc"), source);
+    const req = launch("opencode", capsOf("host-read"), { env: { HOME: home, XDG_CONFIG_HOME: home } });
+    const driver = opencodeAdapter().createDriver(req);
+    expect(existsSync(join(driver.env!.OPENCODE_CONFIG_DIR!, "opencode.jsonc"))).toBe(false);
+  });
+
+  it("reports content-filter as a refused turn", () => {
+    const d = opencodeAdapter().createDriver(launch("opencode", capsOf("host-read")));
+    d.onLine(JSON.stringify({ type: "step_finish", part: { reason: "content-filter" } }), io);
+    expect(d.onExit?.(exit)).toEqual([{ type: "turn_end", ok: false, refused: true }]);
   });
 
   it("reports native calls once, skips kernel MCP and requires both a terminal step and a clean exit", () => {

@@ -85,7 +85,10 @@ describe.each(ENGINES)("follow-ups with a fake %s", (engine) => {
     expect(sessions.size).toBe(1);
     expect(s.fake.launches()).toHaveLength(engine === "codex" || engine === "opencode" ? 2 : 1);
     if (engine === "codex") expect(s.fake.launches()[1]).toContain("resume");
-    if (engine === "opencode") expect(s.fake.launches()[1]).toContain("--session");
+    if (engine === "opencode") {
+      expect(s.fake.launches()[1]).toContain("--session");
+      expect(log.filter((e) => e.type === "session_probe")).toEqual([]);
+    }
   });
 
   it("a steer is the urgent channel: codex and agy cut the turn short, claude queues it on its live input — and it always reaches the model", async () => {
@@ -101,6 +104,7 @@ describe.each(ENGINES)("follow-ups with a fake %s", (engine) => {
     }
     expect(await done).toBe("completed");
     expect(s.fake.prompts()[1]).toContain("use the develop branch");
+    if (engine === "opencode") expect(s.fake.log().filter((e) => e.type === "session_probe")).toEqual([]);
     const said = s.run.ports.log.evidence.filter((e) => e.kind === "assistant_text").map((e) => (e as { text: string }).text).join("\n");
     const notes = s.run.ports.log.evidence.filter(e => e.kind === "system_note" && e.text.includes("use the develop branch"));
     expect(notes).toHaveLength(1);

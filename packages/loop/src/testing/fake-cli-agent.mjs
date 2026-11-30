@@ -435,15 +435,41 @@ async function opencode() {
   ];
   if (argv[0] === "serve") {
     const auth = "Basic " + Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString("base64");
+    const eventMode = process.env.FAKECLI_OPENCODE_EVENT ?? "sse";
     let requests = 0;
+    let subscriber;
+    let settled = false;
     const server = createServer((req, res) => {
-      if (req.headers.authorization !== auth || !req.url.startsWith("/api/model?")) {
-        res.writeHead(401).end();
+      if (req.headers.authorization !== auth) return res.writeHead(401).end();
+      if (req.url === "/api/event") {
+        log({ type: "model_events", mode: eventMode });
+        if (eventMode === "missing") return res.writeHead(404).end();
+        if (eventMode === "plain") return res.writeHead(200, { "Content-Type": "text/plain" }).end("not SSE");
+        subscriber = res;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write('data: {"type":"server.connected"}\n\n');
         return;
       }
-      log({ type: "model_api", location: new URL(req.url, "http://localhost").searchParams.get("location[directory]"), policies: config.policies });
+      if (!req.url.startsWith("/api/model?")) return res.writeHead(404).end();
+      const location = new URL(req.url, "http://localhost").searchParams.get("location[directory]");
+      const initial = requests++ === 0;
+      const snapshot = eventMode === "sse" ? settled ? "final" : "unsettled" : initial ? "empty" : "final";
+      log({ type: "model_api", location, snapshot, policies: config.policies });
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ data: requests++ === 0 ? [] : modelList }));
+      res.end(JSON.stringify({ data: snapshot === "final" ? modelList : snapshot === "empty" ? [] : [
+        ...modelList.filter((m) => m.providerID === "opencode"),
+        { providerID: "opencode", id: "unavailable-before-auth", name: "Unavailable" },
+      ] }));
+      if (initial && subscriber) {
+        subscriber.write(`data: ${JSON.stringify({ type: "model.updated", location: { directory: "/other-location" } })}\n\n`);
+        const packet = JSON.stringify({ type: "model.updated", location: { directory: location } });
+        subscriber.write(`data: ${packet.slice(0, 20)}`);
+        setImmediate(() => {
+          settled = true;
+          log({ type: "model_settled", location });
+          subscriber.write(`${packet.slice(20)}\r\n\r\n`);
+        });
+      }
     });
     server.listen(0, "127.0.0.1", () => process.stdout.write(`server listening on http://127.0.0.1:${server.address().port}\n`));
     process.on("SIGTERM", () => server.close(() => process.exit(0)));
@@ -454,6 +480,11 @@ async function opencode() {
     return;
   }
   if (argv[0] === "api") {
+    log({ type: "session_probe_env", disableModelsFetch: process.env.OPENCODE_DISABLE_MODELS_FETCH });
+    if (process.env.FAKECLI_OPENCODE_SESSION_PROBE === "hang") {
+      setInterval(() => {}, 1_000);
+      return;
+    }
     const sessionID = decodeURIComponent(argv.at(-1).split("/").at(-1));
     if (sessionExists(sessionID)) out({ data: { id: sessionID } });
     else {

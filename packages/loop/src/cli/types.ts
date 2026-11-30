@@ -77,7 +77,7 @@ export interface CliDriver {
   /** Private configuration for this leg, overlaid on the filtered process environment. */
   readonly env?: Readonly<Record<string, string>>;
   /** Optional metadata-only probe for CLIs that otherwise silently recreate a deleted session. */
-  readonly sessionProbe?: { argv: readonly string[]; isMissing(line: string): boolean };
+  readonly sessionProbe?: { argv: readonly string[]; env: Readonly<Record<string, string>>; timeoutMs: number; isMissing(line: string): boolean };
   /** For protocols whose terminal result is known only after stdout and the process have closed. */
   onExit?(exit: { code: number | null; signal: NodeJS.Signals | null }): CliEvent[];
   /** Called once the process is spawned (e.g. write the first user message, or the ACP handshake). */

@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -48,7 +48,7 @@ export interface CliModelCatalog {
   fetchedAt: number;
 }
 
-const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 const rank = (e: string) => {
   const i = (EFFORT_ORDER as readonly string[]).indexOf(e.toLowerCase());
   return i === -1 ? EFFORT_ORDER.length : i;
@@ -63,8 +63,9 @@ export function preferredEffort(efforts: readonly string[]): string | undefined 
   const sorted = [...new Set(efforts)].sort((a, b) => rank(a) - rank(b));
   if (sorted.length === 0) return undefined;
   const cap = rank("xhigh");
-  const within = sorted.filter((e) => rank(e) <= cap);
-  return (within.length ? within : sorted.slice(0, 1)).at(-1);
+  const active = sorted.filter((e) => rank(e) !== rank("none"));
+  const within = active.filter((e) => rank(e) <= cap);
+  return within.at(-1) ?? active[0] ?? sorted[0];
 }
 
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -328,12 +329,57 @@ export function parseOpenCodeModels(value: unknown): ParsedModels {
       models.set(id, { id, label: str(m["name"]) ?? id, efforts: [...new Set(ids)].sort((a, b) => rank(a) - rank(b)) });
     }
   }
-  return openCodeParsed([...models.values()]);
+  const entries = [...models.values()];
+  const providerOf = (model: CliModelInfo) => model.id.split("/", 1)[0]!;
+  const multiProvider = new Set(entries.map(providerOf)).size > 1;
+  const counts = new Map<string, number>();
+  const qualified = (model: CliModelInfo) => `${model.label} (${providerOf(model)})`;
+  for (const model of entries) {
+    const name = qualified(model);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  for (const model of entries) {
+    if (model.label === model.id) continue; // CLI fallback IDs already name their provider.
+    const name = qualified(model);
+    if ((counts.get(name) ?? 0) > 1) model.label += ` (${model.id})`;
+    else if (multiProvider) model.label = name;
+  }
+  return openCodeParsed(entries);
+}
+
+/** Wait for OpenCode to assemble the location's authenticated catalogue, ignoring other locations and event types. */
+async function waitForOpenCodeModels(stream: ReadableStream<Uint8Array>, cwd: string): Promise<boolean> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      pending += decoder.decode(value, { stream: true });
+      let separator: RegExpExecArray | null;
+      while ((separator = /\r?\n\r?\n/.exec(pending)) !== null) {
+        const event = pending.slice(0, separator.index);
+        pending = pending.slice(separator.index + separator[0].length);
+        const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+        if (!data) continue;
+        let packet: Record<string, unknown>;
+        try { packet = asRecord(JSON.parse(data)); } catch { continue; }
+        if ((packet["type"] === "model.updated" || packet["type"] === "plugin.updated") &&
+            asRecord(packet["location"])["directory"] === cwd) return true;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
 }
 
 async function openCodeMetadata(bin: string, env: Record<string, string>, cwd: string, timeoutMs: number): Promise<ParsedModels | null> {
   const password = randomUUID();
-  const signal = AbortSignal.timeout(timeoutMs);
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(timeoutMs)]);
   let listening!: (url: string) => void;
   const address = new Promise<string>((resolve) => { listening = resolve; });
   const proc = spawnCli([bin, "serve", "--hostname", "127.0.0.1", "--port", "0"], {
@@ -354,9 +400,24 @@ async function openCodeMetadata(bin: string, env: Record<string, string>, cwd: s
     const route = new URL("/api/model", url);
     route.searchParams.set("location[directory]", cwd);
     const headers = { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` };
-    // The model location loads asynchronously; a one-shot CLI API request can return an empty snapshot.
+    const request = { headers, signal, redirect: "error" } as const;
+    const events = await fetch(new URL("/api/event", url), { ...request, headers: { ...headers, Accept: "text/event-stream" } });
+    if (events.ok && events.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") && events.body) {
+      const settled = waitForOpenCodeModels(events.body, cwd);
+      // Start loading this location only after subscribing; a nonempty first snapshot can lack the owner's login.
+      const initial = await fetch(route, request);
+      await initial.body?.cancel();
+      if (!initial.ok || !await settled) return null;
+      const snapshot = await fetch(route, request);
+      if (!snapshot.ok) return null;
+      const list = parseOpenCodeModels(await snapshot.json());
+      return list.models.length > 0 ? list : null;
+    }
+
+    // Older or partial API implementations without SSE still support the model snapshot.
+    await events.body?.cancel();
     while (!signal.aborted && proc.child.exitCode === null && proc.child.signalCode === null) {
-      const res = await fetch(route, { headers, signal, redirect: "error" });
+      const res = await fetch(route, request);
       if (!res.ok) return null;
       const list = parseOpenCodeModels(await res.json());
       if (list.models.length > 0) return list;
@@ -366,19 +427,20 @@ async function openCodeMetadata(bin: string, env: Record<string, string>, cwd: s
   } catch {
     return null;
   } finally {
+    abort.abort();
     await proc.kill(3_000);
     await proc.exited;
   }
 }
 
 async function openCodeModels(bin: string, env: Record<string, string>, timeoutMs: number): Promise<ParsedModels> {
-  const dir = mkdtempSync(join(tmpdir(), "ng-opencode-models-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ng-opencode-models-")));
   const file = join(dir, "opencode.json");
   const deadline = Date.now() + timeoutMs;
   try {
     writeFileSync(file, JSON.stringify({ policies: openCodeIsolation() }), { mode: 0o600 });
     const isolated = { ...env, ...openCodeConfigEnv(file, dir, env), OPENCODE_DISABLE_MODELS_FETCH: "1" };
-    const list = await openCodeMetadata(bin, isolated, dir, Math.min(5_000, Math.max(1, Math.floor(timeoutMs / 2))));
+    const list = await openCodeMetadata(bin, isolated, dir, Math.min(10_000, timeoutMs));
     return list ?? parseOpenCodeModels(await run(bin, ["models", "--standalone"], isolated, Math.max(1, deadline - Date.now()), dir));
   } finally {
     rmSync(dir, { recursive: true, force: true });

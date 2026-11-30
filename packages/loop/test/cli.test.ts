@@ -7,12 +7,14 @@ import {
   CLI_FORK_SESSION_KEY,
   CLI_SESSION_KEY,
   CLI_SESSION_RESET_KEY,
+  cliAdapterFor,
   createCliAgentLoop,
   registerStandardToolsets,
   RUN_ALREADY_ENDED,
   RUN_ENDED_NOTICE,
   STANDARD_TOOLSETS,
   WORKBENCH_CELL_ENV,
+  type CliAgentLoopOptions,
   type CliDebugEvent,
   type CliSessionRecord,
 } from "../src";
@@ -45,7 +47,7 @@ interface Setup {
   run(opts?: Partial<FakeRunOptions>): ReturnType<typeof createFakeRun>;
 }
 
-function setup(engine: CliEngine, turns: FakeCliTurn[], loopOpts: { endRunGraceMs?: number; runTimeoutMs?: number } = {}): Setup {
+function setup(engine: CliEngine, turns: FakeCliTurn[], loopOpts: Pick<CliAgentLoopOptions, "adapter" | "endRunGraceMs" | "runTimeoutMs"> = {}): Setup {
   const fake = installFakeCli(tempDir(`${engine}-bin`), engine, turns);
   const root = tempDir(`${engine}-ws`);
   const debug: CliDebugEvent[] = [];
@@ -376,6 +378,7 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
       expect(cfg[1]!["developerInstructions"]).toBeNull();
     } else if (engine === "opencode") {
       expect(l2!.argv).toEqual(expect.arrayContaining(["--session", rec.sessionId]));
+      expect(s.fake.log().filter((e) => e.type === "session_probe_env")).toMatchObject([{ disableModelsFetch: "1" }]);
       expect(systemTexts(s)).toEqual([expect.stringContaining("You are a test cell."), expect.stringContaining("You are a test cell.")]);
     } else {
       const sessions = s.fake.log().filter((e) => e.type === "acp_session");
@@ -978,4 +981,32 @@ describe("CLI loop errors", () => {
     expect(launches(s).at(-1)?.session).toBeUndefined();
     expect(r4.ports.state.get(CLI_SESSION_RESET_KEY)).toBeUndefined();
   });
+});
+
+
+it("bounds an OpenCode session check separately and keeps the previous ID on timeout", async () => {
+  const adapter = cliAdapterFor("opencode");
+  const s = setup("opencode", [{ actions: [{ text: "initial progress" }] }], {
+    adapter: {
+      ...adapter,
+      createDriver(req) {
+        const driver = adapter.createDriver(req);
+        if (driver.sessionProbe) Object.defineProperty(driver, "sessionProbe", { value: { ...driver.sessionProbe, timeoutMs: 1000 } });
+        return driver;
+      },
+    },
+  });
+  const first = s.run({ runId: "open-first" });
+  expect(await runOf(s, first)).toBe("completed");
+  const record = first.ports.state.get(CLI_SESSION_KEY) as CliSessionRecord;
+  expect(record).toBeDefined();
+  s.fake.env.FAKECLI_OPENCODE_SESSION_PROBE = "hang";
+  const next = s.run({ runId: "open-next", batch: ["continue"] });
+  next.ports.state.set(CLI_SESSION_KEY, record);
+  await expect(runOf(s, next)).rejects.toThrow("session check timed out after 1000 ms");
+  expect(next.ports.state.get(CLI_SESSION_KEY)).toMatchObject({ sessionId: record.sessionId, lastDeliveredEvidenceSeq: record.lastDeliveredEvidenceSeq });
+  expect(s.fake.prompts()).toHaveLength(1);
+  const probe = s.fake.log().find((e) => e.type === "session_probe");
+  expect(probe).toBeDefined();
+  expect(() => process.kill(probe!.pid, 0)).toThrow();
 });

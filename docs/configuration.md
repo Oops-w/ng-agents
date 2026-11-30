@@ -69,7 +69,7 @@ NG_AGENT_RUNNERS=opencode \
   pnpm start
 ```
 
-OpenCode 的模型 ID 为 `provider/model`。在工作台中分别选择模型和该模型实际提供的推理强度；启动时合成 `--model provider/model#variant`（例如 `opencode/deepseek-v4.1-flash-free#high`）。模型目录来自短命的本机私有进程，不发推理请求；若模型 API 不可用，则列出 CLI 返回的模型 ID，不填猜测的强度。主力优先可用的高能力模型，轻量优先 Flash、Mini、Haiku 等轻模型。
+OpenCode 的模型 ID 为 `provider/model`。在工作台中分别选择模型和该模型实际提供的推理强度；启动时合成 `--model provider/model#variant`（例如 `opencode/deepseek-v4.1-flash-free#high`）。模型目录来自短命的本机私有进程，不发推理请求。工作台等待 OpenCode 完成认证整合才读取目录；多 provider 时显示渠道名。若模型 API 不可用，则列出 CLI 返回的模型 ID，不填猜测的强度。主力优先可用的高能力模型，轻量优先 Flash、Mini、Haiku 等轻模型。
 
 每回合通过 stdin 交付输入，OpenCode 在私有进程中运行。保留 `HOME`、XDG 登录与会话数据、provider 环境变量；只从全局 `opencode.json(c)` 带入 provider 相关配置。不会加载项目的 OpenCode 配置，也不会从项目或用户全局配置加载 MCP 和插件。项目的 `AGENTS.md` 不再自动注入，分身按工作目录的适用范围显式读取。回合结束删除临时配置，不写回用户配置。
 

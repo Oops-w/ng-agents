@@ -39,10 +39,13 @@ export function cliEnvironment(
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined) continue;
     if (!keep.has(k) && rules.some((r) => (typeof r === "string" ? r === k : r.test(k)))) continue;
-    out[k] = v;
+    // POSIX treats an empty PATH segment as the current directory. Strip implicit lookups on exec as well as discovery.
+    out[k] = opts.engine === "opencode" && k === "PATH" ? (pathEntries(v).join(delimiter) || "/dev/null") : v;
   }
   return { ...out, ...opts.set };
 }
+
+const pathEntries = (path: string) => path.split(delimiter).filter(Boolean);
 
 /** Resolve OpenCode's installer path only when no explicit binary or PATH executable takes precedence. */
 export function resolveCliBin(
@@ -54,7 +57,7 @@ export function resolveCliBin(
   if (engine !== "opencode") return bin;
   const env = opts.env ?? process.env;
   if (env["NG_OPENCODE_BIN"]) return env["NG_OPENCODE_BIN"];
-  const dirs = (env["PATH"] ?? "/usr/bin:/bin").split(delimiter);
+  const dirs = pathEntries(env["PATH"] ?? "/usr/bin:/bin");
   if (env["HOME"]) dirs.push(join(env["HOME"], ".opencode", "bin"));
   for (const dir of dirs) {
     const candidate = resolve(dir, bin);
@@ -74,7 +77,9 @@ export const OPENCODE_MIN_VERSION = MIN_OPENCODE.join(".");
 
 function compatibleOpenCode(version: string | null): string | null {
   // Older OpenCode versions can ignore the v2 isolation policies rather than rejecting them.
-  const [major = 0, minor = 0, patch = 0] = version?.match(/^\d+\.\d+\.\d+/)?.[0].split(".").map(Number) ?? [];
+  const match = version?.match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!match) return null;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
   const [minMajor, minMinor, minPatch] = MIN_OPENCODE;
   return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch))) ? version : null;
 }
