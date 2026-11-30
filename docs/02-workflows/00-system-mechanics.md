@@ -24,7 +24,7 @@
 
 **`INV-SYS-11`**　回合默认按自然结束与真实锚点结算（在跑后台任务、活跃子分身、开放卡片、监听或定时器均自动保活），不依赖无对象的裸 `wait` 结束回合；显式跨节点或人工等待仅作状态登记、不强迫额外收尾回合。仅少数不可越界闸门工具（审批卡、方案卡、结项、停靠等）保留立即收口围栏，且宽限期足够高推理档位正常收尾，避免强杀注入 `<turn_aborted>`；与本轮 `send_message` 重复的正文不重复记入记录。命令行会话在首次进展时登记，回合中途崩溃后下一回合续接同一会话。续接及冷恢复均不重复发送最初任务；项目冷恢复与压缩摘要优先锚定最新目标；`[references]` 仅提取合法 ASCII 引用并按完整条目裁剪，绝不腰斩标识。无法续接父会话的分叉节点使用自己的角色提示词。
 
-**`INV-SYS-12`**　后台节点启动的命令行进程带 `NG_WORKBENCH_CELL_ID`，外部助手接入套件在这类进程里不提供控制面工具；Codex 后台进程启动时关闭 `ng-desk` 插件，主人的其余配置照常加载。
+**`INV-SYS-12`**　后台节点启动的命令行进程带 `NG_WORKBENCH_CELL_ID`，外部助手接入套件在这类进程里不提供控制面工具；Codex 后台进程启动时关闭 `ng-desk` 插件，主人的其余配置照常加载；OpenCode 使用每回合私有配置，保留登录与 provider 设置，但不加载项目配置、外部 MCP 或用户插件。
 
 **`INV-SYS-13`**　后台任务默认将标准输入接 `/dev/null`（仅显式声明 `interactive: true` 时开 stdin 管道），避免读至 EOF 的非交互子进程死锁。后台任务的静默告警和运行时限都只计进程实际运行的时间，宿主休眠或整组冻结的时段不算；静默告警在日志无更新时先核对进程组 CPU 活跃度，CPU 仍在忙碌或临近 `timeoutMs` 时不误报。活回合由扣除休眠的无进展空闲看门狗保护，只要持续产生工具/文本进展不按固定墙钟强杀；真正卡死超时后按续接语义接力，不将已推进的旧信封无标记重投。
 
@@ -50,4 +50,4 @@
 
 ## 回归入口
 
-[dispatch.test.ts](../../packages/cell/test/dispatch.test.ts)、[docs05-anchors.test.ts](../../packages/cell/test/docs05-anchors.test.ts)、[wakeable.test.ts](../../packages/cell/test/wakeable.test.ts)、[models.test.ts](../../apps/gtd-desk/test/models.test.ts)、[wake-notes.test.ts](../../presets/test/wake-notes.test.ts)（09）、[pause-record.test.ts](../../packages/cell/test/pause-record.test.ts)（10）、[audit-rerun.test.ts](../../packages/cell/test/audit-rerun.test.ts)（02、09、10、14、15）、[cli.test.ts](../../packages/loop/test/cli.test.ts)（11、12、23）、[adapters.test.ts](../../packages/loop/test/adapters.test.ts)（12）、[jobs.test.ts](../../packages/workspace/test/jobs.test.ts)（13）、[audit-2026-11-27-regressions.test.ts](../../presets/test/audit-2026-11-27-regressions.test.ts)（21、22、23）、[projections.test.ts](../../apps/gtd-desk/test/projections.test.ts)（22）、[schema.test.ts](../../packages/protocol/test/schema.test.ts)（23）。
+[dispatch.test.ts](../../packages/cell/test/dispatch.test.ts)、[docs05-anchors.test.ts](../../packages/cell/test/docs05-anchors.test.ts)、[wakeable.test.ts](../../packages/cell/test/wakeable.test.ts)、[models.test.ts](../../apps/gtd-desk/test/models.test.ts)、[wake-notes.test.ts](../../presets/test/wake-notes.test.ts)（09）、[pause-record.test.ts](../../packages/cell/test/pause-record.test.ts)（10）、[audit-rerun.test.ts](../../packages/cell/test/audit-rerun.test.ts)（02、09、10、14、15）、[cli.test.ts](../../packages/loop/test/cli.test.ts)（11、12、23）、[adapters.test.ts](../../packages/loop/test/adapters.test.ts)（12）、[opencode-live.test.ts](../../apps/gtd-desk/test/opencode-live.test.ts)（08、11、12、17、23）、[jobs.test.ts](../../packages/workspace/test/jobs.test.ts)（13）、[audit-2026-11-27-regressions.test.ts](../../presets/test/audit-2026-11-27-regressions.test.ts)（21、22、23）、[projections.test.ts](../../apps/gtd-desk/test/projections.test.ts)（22）、[schema.test.ts](../../packages/protocol/test/schema.test.ts)（23）。

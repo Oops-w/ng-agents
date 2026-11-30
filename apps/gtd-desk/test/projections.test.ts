@@ -3,6 +3,7 @@ import { gtdKeys } from "@ng/presets";
 import { subjectKeys } from "@ng/protocol";
 import { DEFAULT_SETTINGS, inputOf, projectActivity, projectRadar, projectReview, projectSources, projectStatus, SENSOR_SUGGESTION_PREFIX, SKILL_SUGGESTION_PREFIX } from "../src/server/projections";
 import { projectTopology } from "../src/server/projections/agent-topology";
+import { callBrief, toolSummary } from "../src/server/projections/agent-tool-summaries";
 import { topBallOwner } from "../src/server/projections/radar";
 import { cronText } from "../src/server/projections/sources";
 import { parseDecisions, waitingDTO } from "../src/server/projections/format";
@@ -271,4 +272,19 @@ describe("project action display order", () => {
     expect(radar2.projects.find((p) => p.id === runningProj)?.ball).toMatchObject({ owner: "agent" });
     expect(projectTopology(view(kernel)).nodes.find((n) => n.cellId === runningProj)?.state).not.toBe("blocked_human");
   });
+});
+
+it("summarizes OpenCode's native read/edit/shell and keeps a command failure visible", () => {
+  const cwd = "/tmp/open-workspace";
+  const steps = [
+    { name: "read", input: { path: `${cwd}/notes.md` }, ok: true },
+    { name: "edit", input: { path: `${cwd}/draft.md`, oldString: "before", newString: "after" }, ok: true },
+    { name: "shell", input: { workdir: cwd, command: "pnpm test" }, ok: false },
+    { name: "webfetch", input: { url: "https://example.org" }, ok: true },
+  ];
+  const inputs = new Map(steps.map((step, seq) => [seq, step.input]));
+  expect(callBrief({ pattern: "*.md" })).toBe("*.md");
+  expect(callBrief({ filePath: `${cwd}/notes.md` })).toBe(`${cwd}/notes.md`);
+  expect(toolSummary(steps.map(({ name, input, ok }, seq) => ({ seq, name, brief: callBrief(input), ok, output: "", at: 0, spillUri: null, durationMs: null })), inputs, cwd))
+    .toBe("执行了 4 步操作：读取 notes.md · 修改 draft.md · 运行 pnpm test（失败） · 查资料 1 次");
 });

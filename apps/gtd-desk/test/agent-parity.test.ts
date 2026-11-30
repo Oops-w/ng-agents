@@ -622,3 +622,19 @@ it("the MCP server needs no credential and passes structured arguments, conflict
     child.kill();
   }
 });
+
+it("accepts OpenCode runner and native variant choices through the external control plane", async () => {
+  const clock = new ManualClock(T0);
+  const model = { id: "opencode/flash-free", label: "Flash Free", efforts: ["low", "high"] };
+  const d = await bootDesk({
+    clock,
+    env: { NG_AGENT_RUNNERS: "codex,opencode", NG_CODEX_BIN: "/nonexistent/test-codex", NG_OPENCODE_BIN: "/nonexistent/test-opencode" },
+    detectCli: () => true,
+    kernel: { modelSwitch: { fetch: async (engine) => ({ engine, models: [model], recommended: { model: model.id }, fetchedAt: clock.now() }) } },
+  });
+  const switched = await ok<ModelsDTO>(d, "configure_models", { target: "runner", runner: "opencode" });
+  expect(switched.data.engine).toBe("opencode");
+  const role = await ok<ModelsDTO>(d, "configure_models", { target: "role", role: "worker", mode: "custom", runner: "opencode", model: model.id, effort: "high" });
+  expect(role.data.effectiveRoles.worker).toMatchObject({ runner: "opencode", choice: { model: model.id, effort: "high" } });
+  expect(role.data).toEqual(await d.get<ModelsDTO>("/api/models"));
+});

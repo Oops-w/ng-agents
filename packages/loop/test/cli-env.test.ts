@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -10,6 +10,7 @@ import {
   detectCli,
   parseAgentBackend,
   resolveAgentBackendFromEnv,
+  resolveCliBin,
 } from "../src";
 import { createFakeRun, installFakeCli } from "../src/testing";
 
@@ -96,4 +97,37 @@ describe("routing loop", () => {
   });
 
 
+});
+
+it("prefers explicit OpenCode binaries, then PATH, then an executable in the installer's home directory", () => {
+  const home = join(dir, "open-home");
+  const native = installFakeCli(join(home, ".opencode", "bin"), "opencode");
+  const onPath = installFakeCli(join(dir, "open-path"), "opencode");
+  const env = { HOME: home, PATH: onPath.dir };
+  expect(resolveCliBin("opencode", { env })).toBe(onPath.bin);
+  expect(resolveCliBin("opencode", { env: { ...env, PATH: "/usr/bin:/bin" } })).toBe(native.bin);
+  expect(resolveCliBin("opencode", { env: { ...env, NG_OPENCODE_BIN: "/override" } })).toBe("/override");
+  expect(resolveCliBin("opencode", { bin: "/programmatic", env: { ...env, NG_OPENCODE_BIN: "/override" } })).toBe("/programmatic");
+  expect(detectCli("opencode", { env })).toBe("9.9.9");
+  expect(resolveAgentBackendFromEnv({ ...env, NG_AGENT_BACKEND: "auto" })).toBe("opencode");
+  expect(cliModelsFromEnv("opencode", { NG_OPENCODE_MODEL_FAST: "opencode/flash" })).toEqual({ fast: "opencode/flash" });
+  expect(() => parseAgentBackend("other")).toThrow(/opencode/);
+});
+
+it("strips OpenCode configuration and service overrides, keeping provider environment and login paths", () => {
+  expect(cliEnvironment({
+    HOME: "/home/u", XDG_CONFIG_HOME: "/conf", XDG_DATA_HOME: "/data", XDG_STATE_HOME: "/state", XDG_CACHE_HOME: "/cache",
+    OPENAI_API_KEY: "openai", ANTHROPIC_API_KEY: "anthropic", NG_OPENCODE_BIN: "/tool",
+    OPENCODE_CONFIG: "/bogus", OPENCODE_CONFIG_CONTENT: "{}", OPENCODE_CONFIG_DIR: "/bogus", OPENCODE_DISABLE_PROJECT_CONFIG: "0",
+    OPENCODE_SERVER_PASSWORD: "bogus", OPENCODE_SERVER_HOST: "bogus", OPENCODE_PASSWORD: "bogus", OPENCODE_DB: "/bogus",
+  }, { engine: "opencode" })).toEqual({
+    HOME: "/home/u", XDG_CONFIG_HOME: "/conf", XDG_DATA_HOME: "/data", XDG_STATE_HOME: "/state", XDG_CACHE_HOME: "/cache",
+    OPENAI_API_KEY: "openai", ANTHROPIC_API_KEY: "anthropic",
+  });
+});
+
+it("does not advertise an OpenCode version that can ignore the isolation policy", () => {
+  const bin = join(dir, "old-opencode");
+  writeFileSync(bin, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'opencode v2.2.2'\n", { mode: 0o755 });
+  expect(detectCli("opencode", { bin, env: { HOME: dir } })).toBeNull();
 });

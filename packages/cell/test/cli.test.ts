@@ -114,7 +114,7 @@ describe("kernel with CLI engines", () => {
     const fakes = tempDir("fake-cli");
     const agy = installFakeCli(fakes, "agy", [{ actions: [{ mcp: "set_state", args: { patches: { via: "agy" } } }] }]);
     const missing = `${fakes}/not-installed`;
-    expect(() => createKernel({ agentBackend: "auto", cli: { claude: { bin: missing }, codex: { bin: missing }, agy: { bin: missing } } })).toThrow(/installed CLI agent/);
+    expect(() => createKernel({ dataDir: tempDir("missing-cli"), agentBackend: "auto", cli: { claude: { bin: missing }, codex: { bin: missing }, agy: { bin: missing }, opencode: { bin: missing } } })).toThrow(/installed CLI agent.*opencode/);
 
     const h = await boot({ kernel: { loop: undefined, agentBackend: "auto", cli: { claude: { bin: missing }, codex: { bin: missing }, agy: cliOpts(agy) } } });
     expect(h.kernel.agentBackend).toBe("agy");
@@ -124,4 +124,32 @@ describe("kernel with CLI engines", () => {
     expect(h.kernel.context.readStateSync("plain", "via")).toBe("agy");
     expect(agy.log().find((e) => e.type === "acp_session")).toMatchObject({ method: "session/new" });
   });
+});
+
+describe("OpenCode failure recovery", () => {
+  it.each([["read", false], ["glob", false], ["grep", false], ["webfetch", false], ["websearch", false], ["write", true], ["edit", true], ["shell", true]] as const)(
+    "classifies native %s before deciding what the failed batch should replay",
+    async (native, writes) => {
+      const fake = installFakeCli(tempDir("opencode-recovery"), "opencode", [
+        { actions: [{ native, input: { path: "fixture" }, output: "done" }, { fail: "provider stream failed" }] },
+        { actions: [{ text: "recovered" }] },
+      ]);
+      const h = await boot({ kernel: { cli: { opencode: cliOpts(fake) } } });
+      const id = "open-recovery";
+      h.kernel.createRootCell({ id, processor: { kind: "llm", engine: "opencode", toolsets: [TOOLSETS.context] } }, { principalId: h.kernel.ownerPrincipal });
+      message(h, id, "original input");
+      await h.kernel.idle();
+      const continuation = h.kernel.inbox.listMessagesSync({ cellId: id, type: PAYLOAD.runContinue });
+      expect(continuation).toHaveLength(writes ? 1 : 0);
+      if (writes) expect(continuation[0]!.envelope.payload).toMatchObject({
+        reason: "error_recovery", executedWrites: [expect.stringContaining(native)],
+      });
+      h.clock.advance(60_000);
+      await h.kernel.idle();
+      expect(fake.prompts()).toHaveLength(2);
+      if (writes) expect(fake.prompts()[1]).toContain("NOT re-delivered blindly");
+      else expect(fake.prompts()[1]).toContain("original input");
+      expect(evidence(h, id).filter((e) => e.kind === "inbound" && e.envelope.type === PAYLOAD.userMessage)).toHaveLength(1);
+    },
+  );
 });

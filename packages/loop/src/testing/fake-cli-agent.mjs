@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Deterministic stand-in for the CLI agents, speaking each one's real wire format (captured from claude 2.1.326,
-// codex-cli 0.167.0 and agy 1.5.8) and acting as a real MCP client of the kernel's tool bridge.
+// codex-cli 0.167.0, agy 1.5.8 and OpenCode 2.4.2) and acting as a real MCP client of the kernel's tool bridge.
 //
-//   node fake-cli-agent.mjs <claude|codex|agy> [the CLI's own arguments...]
+//   node fake-cli-agent.mjs <claude|codex|agy|opencode> [the CLI's own arguments...]
 //
 // FAKECLI_SCENARIO = JSON file { store, log, turns: [{ actions: [...] }] }. Each user input (first prompt, steer,
 // resume prompt) consumes the next turn, counted across processes in `<store>/turn`. Actions:
@@ -16,6 +16,7 @@
 // system text each CLI was handed: claude_system / codex_config.developerInstructions / acp_session.systemPrompt).
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
@@ -38,7 +39,7 @@ const sleep = (ms, signal) =>
     }, { once: true });
   });
 
-log({ type: "argv", argv, cwd: process.cwd(), envNames: Object.keys(process.env).filter((k) => /^NG_|SECRET|API_KEY|CLAUDECODE/.test(k)) });
+log({ type: engine === "opencode" && argv[0] === "api" ? "session_probe" : "argv", argv, cwd: process.cwd(), envNames: Object.keys(process.env).filter((k) => /^NG_|SECRET|API_KEY|CLAUDECODE/.test(k)) });
 
 function nextTurn() {
   const f = join(scenario.store, "turn");
@@ -49,7 +50,7 @@ function nextTurn() {
 
 const sessionFile = (id) => join(scenario.store, `session-${id}.json`);
 function newSession(from) {
-  const id = randomUUID();
+  const id = (engine === "opencode" ? "ses_" : "") + randomUUID();
   writeFileSync(sessionFile(id), JSON.stringify({ id, engine, from: from ?? null, prompts: [] }));
   return id;
 }
@@ -425,9 +426,86 @@ async function agy() {
   });
 }
 
+// ======================= opencode =======================
+async function opencode() {
+  const config = JSON.parse(readFileSync(process.env.OPENCODE_CONFIG, "utf8"));
+  const modelList = [
+    { providerID: "opencode", id: "probe-flash-free", name: "Probe Flash Free", variants: [{ id: "high" }, { id: "low" }] },
+    { providerID: "opencode-go", id: "probe-pro", name: "Probe Pro", variants: [{ id: "xhigh" }] },
+  ];
+  if (argv[0] === "serve") {
+    const auth = "Basic " + Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString("base64");
+    let requests = 0;
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== auth || !req.url.startsWith("/api/model?")) {
+        res.writeHead(401).end();
+        return;
+      }
+      log({ type: "model_api", location: new URL(req.url, "http://localhost").searchParams.get("location[directory]"), policies: config.policies });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ data: requests++ === 0 ? [] : modelList }));
+    });
+    server.listen(0, "127.0.0.1", () => process.stdout.write(`server listening on http://127.0.0.1:${server.address().port}\n`));
+    process.on("SIGTERM", () => server.close(() => process.exit(0)));
+    return;
+  }
+  if (argv[0] === "models") {
+    for (const m of modelList) process.stdout.write(`${m.providerID}/${m.id}\n`);
+    return;
+  }
+  if (argv[0] === "api") {
+    const sessionID = decodeURIComponent(argv.at(-1).split("/").at(-1));
+    if (sessionExists(sessionID)) out({ data: { id: sessionID } });
+    else {
+      out({ _tag: "SessionNotFoundError", sessionID, message: `Session not found: ${sessionID}` });
+      process.stderr.write("HTTP 404 Not Found\n");
+      process.exitCode = 1;
+    }
+    return;
+  }
+  const [serverName, server] = Object.entries(config.mcp.servers)[0];
+  const agent = config.agents[argValue("--agent")];
+  log({ type: "opencode_config", system: agent.system, permissions: agent.permissions, policies: config.policies, pwd: process.env.PWD });
+  let prompt = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) prompt += chunk;
+  // Real OpenCode also creates this exact ID when it is missing; the adapter's separate metadata check prevents that.
+  const sessionID = argValue("--session") ?? newSession();
+  if (!sessionExists(sessionID)) writeFileSync(sessionFile(sessionID), JSON.stringify({ id: sessionID, engine, from: null, prompts: [] }));
+  const event = (type, part) => out({ type, sessionID, timestamp: Date.now(), part });
+  const step = () => event("step_start", { type: "step-start" });
+  const finishStep = (reason) => event("step_finish", { type: "step-finish", reason });
+  const tool = (id, name, state) => {
+    event("tool_use", { partID: `prt_${id}`, type: "tool", id, tool: name, state });
+    finishStep("tool-calls");
+    step();
+  };
+  const mcp = mcpClient({ command: server.command[0], args: server.command.slice(1), env: server.environment });
+  await mcp.ready;
+  log({ type: "prompt", text: prompt.trim(), session: sessionID });
+  recordPrompt(sessionID, prompt.trim());
+  process.on("SIGTERM", () => {
+    log({ type: "sigterm" });
+    mcp.close();
+    process.exit(143);
+  });
+  step();
+  const result = await runTurn(nextTurn(), {
+    text: (text) => event("text", { type: "text", text }),
+    mcpEnd: (id, name, input, r) => tool(id, `${serverName}_${name}`, { input, status: r.isError ? "error" : "completed", output: r.text }),
+    native: (id, a) => tool(id, a.native === "Read" ? "read" : a.native === "Edit" ? "edit" : a.native, { input: a.input ?? {}, status: "completed", output: a.output ?? "" }),
+  }, mcp);
+  if (result.error) out({ type: "error", sessionID, error: { type: "provider.invalid-request", message: result.error } });
+  else finishStep("stop");
+  mcp.close();
+  log({ type: "exit" });
+  process.exitCode = result.error ? 1 : 0;
+}
+
 if (engine === "claude") await claude();
 else if (engine === "codex") await codex();
 else if (engine === "agy") await agy();
+else if (engine === "opencode") await opencode();
 else {
   process.stderr.write(`fake-cli: unknown engine ${engine}\n`);
   process.exit(2);

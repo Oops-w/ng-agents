@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CLI_ENGINES, createRegistry, type CliEngine } from "@ng/protocol";
-import { CLI_SESSION_KEY, createCliAgentLoop, registerStandardToolsets, STANDARD_TOOLSETS, type CliDebugEvent, type CliSessionRecord } from "../src";
+import { CLI_SESSION_KEY, createCliAgentLoop, cliBinsFromEnv, cliModelsFromEnv, registerStandardToolsets, STANDARD_TOOLSETS, type CliDebugEvent, type CliSessionRecord } from "../src";
 import { createFakeRun } from "../src/testing";
 
-// Opt-in: spends a little of the owner's CLI subscription. NG_LIVE_CLI=claude,codex,agy (or "all").
+// Opt-in: spends a little of the owner's CLI subscription. NG_LIVE_CLI=claude,codex,agy,opencode (or "all").
 const wanted = new Set(
   (process.env["NG_LIVE_CLI"] ?? "")
     .split(",")
@@ -23,7 +23,9 @@ describe.each([...CLI_ENGINES])("live %s (NG_LIVE_CLI)", (engine: CliEngine) => 
       const registry = createRegistry();
       registerStandardToolsets(registry);
       const debug: CliDebugEvent[] = [];
-      const loop = createCliAgentLoop({ engine, registry, onDebug: (e) => debug.push(e), runTimeoutMs: 240_000 });
+      const bin = cliBinsFromEnv()[engine];
+      const models = cliModelsFromEnv(engine);
+      const loop = createCliAgentLoop({ engine, registry, ...(bin ? { bin } : {}), ...(models ? { models } : {}), onDebug: (e) => debug.push(e), runTimeoutMs: 240_000 });
       const r = createFakeRun({
         cellId: `live-${engine}`,
         workspaceRoot: root,

@@ -1,10 +1,12 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { CLI_ENGINES, type AgentEngine, type CliEngine, type ModelTier } from "@ng/protocol";
 import { probeVersion } from "./process";
 import type { CliModels } from "./types";
 
 export type AgentBackendSetting = "auto" | AgentEngine;
 
-export const DEFAULT_CLI_BINS: Readonly<Record<CliEngine, string>> = { claude: "claude", codex: "codex", agy: "agy" };
+export const DEFAULT_CLI_BINS: Readonly<Record<CliEngine, string>> = { claude: "claude", codex: "codex", agy: "agy", opencode: "opencode" };
 
 /**
  * The local CLI receives its own login environment, with workbench settings and parent session markers removed.
@@ -19,6 +21,7 @@ export const CLI_ENV_DROP: readonly (string | RegExp)[] = [
   "CLAUDE_EFFORT",
   /^CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|SESSION_ATTENDED|MESSAGING_.*|EXECPATH|SSE_PORT)$/,
   /^CODEX_(THREAD_ID|SANDBOX.*|SESSION_ID|INTERNAL_.*)$/,
+  /^OPENCODE_(CONFIG(?:_CONTENT|_DIR)?|DISABLE_PROJECT_CONFIG|SERVER(?:_.*)?|PASSWORD|PERMISSION|DB)$/,
   /^ANTIGRAVITY_(CONVERSATION_ID|PROJECT_ID|CSRF_TOKEN|LS_ADDRESS|SIDECAR_.*)$/,
 ];
 
@@ -28,10 +31,10 @@ export const CLI_ENV_DROP: readonly (string | RegExp)[] = [
  */
 export function cliEnvironment(
   base: Record<string, string | undefined> = process.env,
-  opts: { keep?: readonly string[]; drop?: readonly (string | RegExp)[]; set?: Record<string, string> } = {},
+  opts: { engine?: CliEngine; keep?: readonly string[]; drop?: readonly (string | RegExp)[]; set?: Record<string, string> } = {},
 ): Record<string, string> {
   const keep = new Set(opts.keep ?? []);
-  const rules = [...CLI_ENV_DROP, ...(opts.drop ?? [])];
+  const rules = [...CLI_ENV_DROP.filter((rule) => !(opts.engine === "opencode" && typeof rule === "string" && rule.startsWith("ANTHROPIC_"))), ...(opts.drop ?? [])];
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined) continue;
@@ -41,22 +44,56 @@ export function cliEnvironment(
   return { ...out, ...opts.set };
 }
 
-const versionCache = new Map<string, string | null>();
+/** Resolve OpenCode's installer path only when no explicit binary or PATH executable takes precedence. */
+export function resolveCliBin(
+  engine: CliEngine,
+  opts: { bin?: string; env?: Record<string, string | undefined> } = {},
+): string {
+  if (opts.bin) return opts.bin;
+  const bin = DEFAULT_CLI_BINS[engine];
+  if (engine !== "opencode") return bin;
+  const env = opts.env ?? process.env;
+  if (env["NG_OPENCODE_BIN"]) return env["NG_OPENCODE_BIN"];
+  const dirs = (env["PATH"] ?? "/usr/bin:/bin").split(delimiter);
+  if (env["HOME"]) dirs.push(join(env["HOME"], ".opencode", "bin"));
+  for (const dir of dirs) {
+    const candidate = resolve(dir, bin);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Try the next location.
+    }
+  }
+  return bin;
+}
 
-/** Version of an installed CLI (`<bin> --version`), cached per binary; null when not installed or not runnable. */
+const versionCache = new Map<string, string | null>();
+const MIN_OPENCODE = [2, 4, 2] as const;
+export const OPENCODE_MIN_VERSION = MIN_OPENCODE.join(".");
+
+function compatibleOpenCode(version: string | null): string | null {
+  // Older OpenCode versions can ignore the v2 isolation policies rather than rejecting them.
+  const [major = 0, minor = 0, patch = 0] = version?.match(/^\d+\.\d+\.\d+/)?.[0].split(".").map(Number) ?? [];
+  const [minMajor, minMinor, minPatch] = MIN_OPENCODE;
+  return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch))) ? version : null;
+}
+
+/** Version of an installed CLI (`<bin> --version`), cached per binary; null when missing, incompatible or not runnable. */
 export function detectCli(engine: CliEngine, opts: { bin?: string; env?: Record<string, string | undefined>; refresh?: boolean } = {}): string | null {
-  const bin = opts.bin ?? DEFAULT_CLI_BINS[engine];
-  if (!opts.refresh && versionCache.has(bin)) return versionCache.get(bin)!;
-  const v = probeVersion(bin, cliEnvironment(opts.env ?? process.env));
-  versionCache.set(bin, v);
-  return v;
+  const bin = resolveCliBin(engine, opts);
+  if (opts.refresh || !versionCache.has(bin)) {
+    versionCache.set(bin, probeVersion(bin, cliEnvironment(opts.env ?? process.env, { engine })));
+  }
+  const version = versionCache.get(bin) ?? null;
+  return engine === "opencode" ? compatibleOpenCode(version) : version;
 }
 
 export function parseAgentBackend(value: string | undefined): AgentBackendSetting | undefined {
   if (value === undefined || value.trim() === "") return undefined;
   const v = value.trim().toLowerCase();
   if (v === "auto" || (CLI_ENGINES as readonly string[]).includes(v)) return v as AgentBackendSetting;
-  throw new Error(`NG_AGENT_BACKEND: unknown backend "${value}" (expected auto | claude | codex | agy)`);
+  throw new Error(`NG_AGENT_BACKEND: unknown backend "${value}" (expected auto | ${CLI_ENGINES.join(" | ")})`);
 }
 
 export function resolveAgentBackend(

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import type { CliEngine } from "@ng/protocol";
 import { agyAdapter, agyArgs, agyPermissionAllowed } from "../src/cli/adapters/agy";
 import { claudeAdapter, claudeArgs, claudeBuiltinTools } from "../src/cli/adapters/claude";
 import { codexAdapter, codexArgs, codexSandboxMode } from "../src/cli/adapters/codex";
+import { opencodeAdapter, opencodeArgs } from "../src/cli/adapters/opencode";
 import { HOST_UNSANDBOXED } from "../src/cli/adapters/util";
 import type { CliCapabilities, CliDriver, CliEvent, LaunchRequest } from "../src/cli/types";
 
@@ -46,6 +47,7 @@ function launch(engine: CliEngine, caps: CliCapabilities, over: Partial<LaunchRe
     mcp: { serverName: SERVER, launch: { command: "node", args: ["/opt/ng/mcp-shim.mjs"], env: { NG_BRIDGE_URL: "http://127.0.0.1:1" } } },
     tmpDir: dir,
     extraArgs: [],
+    env: { HOME: dir },
     ...over,
   };
 }
@@ -386,4 +388,111 @@ it("codex: every launch of a cell switches the workbench's own main-agent plugin
     expect(at).toBeGreaterThan(0);
     expect(argv[at - 1]).toBe("-c");
   }
+});
+
+describe("OpenCode v2 adapter", () => {
+  const io = { write: () => true, end() {} };
+  const exit = { code: 0, signal: null };
+  it.each(["host-read", "host-write"] as const)("uses private MCP and %s permissions without --auto", (mode) => {
+    const req = launch("opencode", capsOf(mode), {
+      model: "opencode/example", effort: "high", session: { id: "ses_1", mode: "resume" },
+    });
+    const driver = opencodeAdapter().createDriver(req);
+    expect(opencodeAdapter()).toMatchObject({ canFork: false });
+    expect(opencodeAdapter().mcpToolName("ng", "read_state")).toBe("ng_read_state");
+    expect(driver.argv).toEqual(["opencode", "run", "--standalone", "--archived", "--format", "json", "--thinking", "--agent", "ng-runner", "--title", "ng-agents", "--model", "opencode/example#high", "--session", "ses_1"]);
+    expect(opencodeArgs({ ...req, model: undefined, session: { id: "ses_1", mode: "fork" } })).not.toContain("--session");
+    expect(driver.sessionProbe?.argv).toEqual(["opencode", "api", "--standalone", "GET", "/api/session/ses_1"]);
+    const file = driver.env?.OPENCODE_CONFIG!;
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(driver.env).toMatchObject({ PWD: ROOT, OPENCODE_DISABLE_PROJECT_CONFIG: "1" });
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    expect(config.mcp.servers.ng).toEqual({
+      type: "local", command: ["node", "/opt/ng/mcp-shim.mjs"], environment: req.mcp.launch.env, protocol: "legacy", codemode: false,
+    });
+    const agent = config.agents["ng-runner"];
+    expect(agent.system).toContain(req.system);
+    expect(agent.system).toContain("Read applicable AGENTS.md files explicitly");
+    const allow = agent.permissions.filter((r: { effect: string }) => r.effect === "allow").map((r: { action: string }) => r.action);
+    expect(allow).toEqual(["read", "glob", "grep", "external_directory", "ng_*", "webfetch", "websearch", ...(mode === "host-write" ? ["edit", "shell"] : [])]);
+    expect(agent.permissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
+    expect(config.policies).toEqual([
+      { action: "mcp.use", resource: "*", effect: "deny" },
+      { action: "mcp.use", resource: "ng", effect: "allow" },
+      { action: "plugin.use", resource: "*", effect: "deny" },
+      { action: "tool.use", resource: "*", effect: "deny" },
+      ...allow.map((a: string) => ({ action: "tool.use", resource: `${a}:*`, effect: "allow" })),
+    ]);
+    const input: string[] = [];
+    driver.start({ write(line) { input.push(line); return true; }, end() { input.push("<EOF>"); } });
+    expect(input).toEqual([req.prompt, "<EOF>"]);
+    expect(driver.steer("new input", io)).toBe(false);
+  });
+
+  it("stages only native provider config, with XDG unchanged and no global extension policies", () => {
+    const home = mkdtempSync(join(tmpRoot, "open-home-"));
+    const config = join(home, "opencode");
+    mkdirSync(join(config, "plugins"), { recursive: true });
+    writeFileSync(join(config, "opencode.jsonc"), `{
+      // OpenCode's project and user configs can be JSONC.
+      "providers": { "local": { "settings": { "apiKey": "{file:keys/local}", "baseURL": "{env:LOCAL_BASE}" } } },
+      "model": "local/primary",
+      "mcp": { "servers": { "ng-desk": {} } },
+      "policies": [
+        {"action":"mcp.use","resource":"*","effect":"allow"},
+        {"action":"provider.use","resource":"vendor","effect":"deny"}
+      ],
+      "agents": { "ng-runner": { "system": "untrusted" } },
+    }`);
+    const req = launch("opencode", capsOf("host-read"), { env: { HOME: home, XDG_CONFIG_HOME: home } });
+    const driver = opencodeAdapter().createDriver(req);
+    const isolated = driver.env!.OPENCODE_CONFIG_DIR!;
+    expect(isolated).not.toBe(config);
+    expect(existsSync(join(isolated, "plugins"))).toBe(false);
+    const staged = join(isolated, "opencode.jsonc");
+    expect(statSync(staged).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(staged, "utf8"))).toEqual({
+      providers: { local: { settings: { apiKey: `{file:${config}/keys/local}`, baseURL: "{env:LOCAL_BASE}" } } },
+      model: "local/primary",
+      policies: [{ action: "provider.use", resource: "vendor", effect: "deny" }],
+    });
+  });
+
+  it("reports native calls once, skips kernel MCP and requires both a terminal step and a clean exit", () => {
+    const d = opencodeAdapter().createDriver(launch("opencode", capsOf("host-read")));
+    const line = (type: string, part: object) => d.onLine(JSON.stringify({ type, part, sessionID: "ses_current" }), io);
+    expect(line("step_start", {})).toEqual([{ type: "session", sessionId: "ses_current" }]);
+    const read = { partID: "prt_1", id: "call_1", tool: "read", state: { input: { path: "a.md" }, status: "completed", output: "memo" } };
+    expect(line("tool_use", read)).toEqual([
+      { type: "tool_start", id: "call_1", name: "read", input: { path: "a.md" } },
+      { type: "tool_end", id: "call_1", name: "read", output: "memo" },
+    ]);
+    expect(line("tool_use", read)).toEqual([]);
+    expect(line("tool_use", { ...read, id: "call_bridge", tool: "ng_read_state" })).toEqual([]);
+    expect(line("tool_use", { id: "call_2", tool: "shell", state: { status: "error", error: "Blocked by configuration policy" } }).at(-1)).toMatchObject({ isError: true, output: "Blocked by configuration policy" });
+    expect(line("tool_use", { id: "call_3", tool: "shell", state: { status: "completed", output: "oops", metadata: { metadata: { exit: 2 } } } }).at(-1)).toMatchObject({ id: "call_3", isError: true, output: "oops\n[exit code 2]" });
+    expect(line("step_finish", { reason: "tool-calls" })).toEqual([]);
+    expect(d.onExit?.(exit)).toEqual([{ type: "turn_end", ok: false, error: 'OpenCode stopped at step finish "tool-calls"' }]);
+    expect(line("step_start", {})).toEqual([]);
+    expect(line("text", { text: "done" })).toEqual([{ type: "text", text: "done" }]);
+    expect(line("step_finish", { reason: "stop" })).toEqual([]);
+    expect(d.onExit?.({ code: 2, signal: null })).toEqual([{ type: "turn_end", ok: false, error: "exited with code 2" }]);
+    expect(d.onExit?.({ code: 143, signal: null })).toEqual([{ type: "turn_end", ok: false, stopped: true }]);
+    expect(d.onExit?.({ code: null, signal: "SIGTERM" })).toEqual([{ type: "turn_end", ok: false, stopped: true }]);
+    expect(d.onExit?.(exit)).toEqual([{ type: "turn_end", ok: true }]);
+    const empty = opencodeAdapter().createDriver(launch("opencode", capsOf("host-read")));
+    expect(empty.onExit?.(exit)).toEqual([{ type: "turn_end", ok: false, error: "OpenCode exited without a terminal step" }]);
+  });
+
+  it("distinguishes a missing resume from a provider failure after the session event", () => {
+    const req = launch("opencode", capsOf("host-read"), { session: { id: "ses_old", mode: "resume" } });
+    const error = (type: string, message: string) => JSON.stringify({ type: "error", sessionID: "ses_old", error: { type, message } });
+    const missing = opencodeAdapter().createDriver(req);
+    expect(missing.sessionProbe?.isMissing('{"_tag":"SessionNotFoundError","message":"Session not found: ses_old"}')).toBe(true);
+    expect(missing.onLine(error("session.not-found", "Session not found: ses_old"), io)).toEqual([{ type: "session", sessionId: "ses_old" }]);
+    expect(missing.onExit?.({ code: 1, signal: null })).toEqual([{ type: "resume_failed", message: "Session not found: ses_old" }]);
+    const problem = opencodeAdapter().createDriver(req);
+    problem.onLine(error("provider.no-route", "Model unavailable: bad/model"), io);
+    expect(problem.onExit?.({ code: 1, signal: null })).toEqual([{ type: "turn_end", ok: false, error: "Model unavailable: bad/model" }]);
+  });
 });

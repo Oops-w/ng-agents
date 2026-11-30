@@ -19,6 +19,7 @@ import {
   STANDARD_TOOLSETS,
 } from "@ng/loop";
 import {
+  CLI_ENGINES,
   cellPrincipal,
   cellRoleOf,
   cellsRepo,
@@ -85,7 +86,7 @@ export function createKernel(opts: KernelOptions = {}): Kernel {
     const bins = Object.fromEntries(Object.entries(opts.cli ?? {}).flatMap(([e, o]) => (o?.bin ? [[e, o.bin]] : [])));
     agentBackend = resolveAgentBackend(setting, { bins });
     if (agentBackend === null) {
-      throw new NgError("invalid_argument", "createKernel requires an installed CLI agent (claude, codex or agy)");
+      throw new NgError("invalid_argument", `createKernel requires an installed CLI agent (${CLI_ENGINES.join(", ")})`);
     }
   }
   const onError =

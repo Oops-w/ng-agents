@@ -31,7 +31,8 @@ import { agyAdapter } from "./adapters/agy";
 import { claudeAdapter } from "./adapters/claude";
 import { codexAdapter } from "./adapters/codex";
 import { startToolBridge, type BridgeCallResult, type ToolBridge } from "./bridge";
-import { cliEnvironment } from "./env";
+import { opencodeAdapter } from "./adapters/opencode";
+import { cliEnvironment, detectCli, OPENCODE_MIN_VERSION, resolveCliBin } from "./env";
 import { spawnCli, type CliProcess } from "./process";
 import { launchChoice, type CliModelChoice } from "./models";
 import { rebuildFreshPrompt, renderEvidenceExternal, renderEvidenceInbound, type AppendedInput } from "./input";
@@ -63,6 +64,8 @@ export function cliAdapterFor(engine: CliEngine): CliAdapter {
       return codexAdapter();
     case "agy":
       return agyAdapter();
+    case "opencode":
+      return opencodeAdapter();
   }
 }
 
@@ -154,7 +157,10 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
   const engine = opts.engine;
   const adapter = opts.adapter ?? cliAdapterFor(engine);
   const clock = opts.clock ?? systemClock;
-  const bin = opts.bin ?? adapter.defaultBin;
+  const bin = opts.adapter ? (opts.bin ?? adapter.defaultBin) : resolveCliBin(engine, opts);
+  if (engine === "opencode" && !opts.adapter && !detectCli(engine, { bin, env: opts.env })) {
+    throw new Error(`OpenCode ${OPENCODE_MIN_VERSION} or newer is required ("${bin}" does not report a supported version)`);
+  }
   const models: CliModels = { ...adapter.defaultModels, ...opts.models };
   const endRunGraceMs = opts.endRunGraceMs ?? 45_000;
   const killGraceMs = opts.killGraceMs ?? 3_000;
@@ -309,6 +315,7 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
       kernelSystem(session?.mode === "fork" || ownSystem === undefined ? snapshot.system.text : ownSystem, adapter, caps, tools);
     const systemFile = join(tmpDir, "system.md");
     const env = cliEnvironment(opts.env ?? process.env, {
+      engine,
       ...(opts.keepEnv ? { keep: opts.keepEnv } : {}),
       ...(opts.dropEnv ? { drop: opts.dropEnv } : {}),
       // Marks every process below as started by a workbench cell: the owner's own entrances into the workbench (the
@@ -589,6 +596,7 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
           mcp,
           tmpDir,
           extraArgs: opts.extraArgs ?? [],
+          env,
         };
         const out = await runLeg(req, nextPromptItems);
         releaseParent?.();
@@ -720,6 +728,33 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
         promptItemIds,
         relaunchItems: [],
       };
+      const procEnv = d.env ? { ...env, ...d.env } : env;
+      const registration = opts.processRegistry ? { registry: { ...opts.processRegistry, runId, cellId } } : {};
+      const probe = d.sessionProbe;
+      if (probe) {
+        let missing = false;
+        const proc = spawnCli(probe.argv, {
+          cwd: req.cwd, env: procEnv, killGraceMs, ...registration,
+          onLine: (line) => { missing ||= probe.isMissing(line); },
+        });
+        live.proc = proc;
+        proc.endInput();
+        if (stopReason) killNow();
+        const exit = await proc.exited;
+        live.proc = null;
+        if (missing) {
+          state.resumeFailed = "OpenCode session no longer exists";
+          state.relaunchItems = [...promptItems];
+          return state;
+        }
+        if (stopReason || exit.code !== 0) {
+          // A failed check is not evidence of a deleted session. Keep the old ID and retry the input normally.
+          state.sawSession = true;
+          state.turnError = `session check exited with code ${exit.code ?? exit.signal}`;
+          state.stderr = proc.stderrTail();
+          return state;
+        }
+      }
       let finished = false;
       let finishTimer: ReturnType<typeof setTimeout> | undefined;
       let pendingSteer: AppendedInput[] = [];
@@ -926,9 +961,9 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
 
       const p = spawnCli(d.argv, {
         cwd: req.cwd,
-        env,
+        env: procEnv,
         killGraceMs,
-        ...(opts.processRegistry ? { registry: { ...opts.processRegistry, runId, cellId } } : {}),
+        ...registration,
         onLine: (line) => {
           let events: CliEvent[];
           try {
@@ -974,8 +1009,9 @@ export function createCliAgentLoop(opts: CliAgentLoopOptions): AgentLoop & { rea
 
       const exit = await p.exited;
       clearInterval(poll);
-      if (finishTimer) clearTimeout(finishTimer);
       await eventChain;
+      for (const event of d.onExit?.(exit) ?? []) await handle(event);
+      if (finishTimer) clearTimeout(finishTimer);
       live.proc = null;
       live.driver = null;
       state.code = exit.code;

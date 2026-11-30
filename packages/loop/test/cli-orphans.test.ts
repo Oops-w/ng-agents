@@ -220,13 +220,20 @@ describe("orphaned CLI processes (cross-platform 3-state)", () => {
     const dir = tmp();
     const active = createCliOwner();
     const prior = createCliOwner();
-    const launch = (ownerInstanceId: string, runId: string) => spawnCli([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
-      cwd: dir, env, onLine: () => undefined, registry: { dir, runId, cellId: "worker", ownerInstanceId },
-    });
-    const healthy = launch(active.ownerInstanceId, "run_live");
-    const orphan = launch(prior.ownerInstanceId, "run_old");
-    pids.push(healthy.pid, orphan.pid);
+    const launch = (ownerInstanceId: string, runId: string) => {
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => { started = resolve; });
+      const proc = spawnCli([process.execPath, "-e", "console.log('ready'); setInterval(() => {}, 1000)"], {
+        cwd: dir, env, onLine(line) { if (line === "ready") started(); }, registry: { dir, runId, cellId: "worker", ownerInstanceId },
+      });
+      pids.push(proc.pid);
+      return { proc, ready };
+    };
+    const { proc: healthy, ready: healthyReady } = launch(active.ownerInstanceId, "run_live");
+    const { proc: orphan, ready: orphanReady } = launch(prior.ownerInstanceId, "run_old");
     try {
+      // The reaper reads the child's real environment marker. Don't race its exec with the first inspection.
+      await Promise.all([healthyReady, orphanReady]);
       const options = { cellId: "worker", ownerInstanceId: active.ownerInstanceId, graceMs: 100 };
       expect((await reapOrphanedCliProcesses(dir, options)).map(r => r.status)).toEqual(["owned"]);
       expect(probeOrphanCliCell(dir, "worker", options)).toBe("unknown");

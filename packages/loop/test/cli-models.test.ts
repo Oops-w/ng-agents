@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { fastRecommendation, launchChoice, listCliModels, parseAgyModels, parseClaudeModels, parseCodexModels, preferredEffort, recommendFast, sortEfforts, type CliModelInfo } from "../src/cli/models";
+import { fastRecommendation, launchChoice, listCliModels, parseAgyModels, parseClaudeModels, parseCodexModels, parseOpenCodeModels, preferredEffort, recommendFast, sortEfforts, type CliModelInfo } from "../src/cli/models";
+import { installFakeCli } from "../src/testing";
 
 // The model lists as each CLI reports them (fixtures written after their real output shapes). No CLI is launched.
 
@@ -199,7 +200,7 @@ describe("efforts", () => {
     expect(preferredEffort([])).toBeUndefined();
     expect(preferredEffort(["max"])).toBe("max");
     expect(preferredEffort(["ultra", "max"])).toBe("max");
-    expect(preferredEffort(["High", "LOW"])).toBe("high");
+    expect(preferredEffort(["High", "LOW"])).toBe("High");
   });
 
   it("sortEfforts: weakest first, lower-cased, without duplicates; unknown levels last", () => {
@@ -333,5 +334,56 @@ process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(join(dir, "got-sigt
     await listCliModels("claude", { bin: fake(dir, "hang"), exitGraceMs: 200 });
     expect(existsSync(join(dir, "got-sigterm"))).toBe(false);
     expect(await waitFor(join(dir, "got-sigterm"), 3_000)).toBe(true);
+  });
+});
+
+describe("OpenCode model discovery", () => {
+  it("uses provider/model IDs and exact variant IDs, skipping disabled models", () => {
+    const list = parseOpenCodeModels({ data: [
+      { providerID: "opencode", id: "v4-flash-free", name: "Flash", variants: [{ id: "high" }, { id: "low" }, { id: "high" }] },
+      { providerID: "anthropic", id: "claude-opus", name: "Opus", variants: [{ id: "High" }, { id: "max" }, { id: "Custom" }] },
+      { providerID: "disabled", id: "no", enabled: false },
+    ] });
+    expect(list.models).toEqual([
+      { id: "opencode/v4-flash-free", label: "Flash", efforts: ["low", "high"] },
+      { id: "anthropic/claude-opus", label: "Opus", efforts: ["High", "max", "Custom"] },
+    ]);
+    expect(list.recommended).toEqual({ model: "anthropic/claude-opus", effort: "High" });
+    expect(list.recommendedFast).toEqual({ model: "opencode/v4-flash-free", effort: "low" });
+    expect(launchChoice("opencode", list.recommended!)).toEqual({ model: "anthropic/claude-opus", effort: "High" });
+  });
+
+  it("waits for the private server's model snapshot, never sends an inference request and reaps the process", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ng-models-opencode-test-"));
+    try {
+      const fake = installFakeCli(dir, "opencode");
+      const catalog = await listCliModels("opencode", { bin: fake.bin, env: fake.env });
+      expect(catalog).toMatchObject({
+        engine: "opencode", recommended: { model: "opencode-go/probe-pro", effort: "xhigh" },
+        recommendedFast: { model: "opencode/probe-flash-free", effort: "low" },
+      });
+      expect(fake.launches()).toEqual([["serve", "--hostname", "127.0.0.1", "--port", "0"]]);
+      const requests = fake.log().filter((e) => e.type === "model_api");
+      expect(requests).toHaveLength(2);
+      expect(requests[0]?.policies).toEqual([{ action: "mcp.use", resource: "*", effect: "deny" }, { action: "plugin.use", resource: "*", effect: "deny" }]);
+      expect(existsSync(String(requests[0]?.location))).toBe(false);
+      expect(() => process.kill(requests[0]!.pid, 0)).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to the direct models command without assuming any variants", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ng-models-opencode-fallback-"));
+    try {
+      const bin = join(dir, "opencode");
+      writeFileSync(bin, '#!/bin/sh\nif [ "$1" = --version ]; then echo "opencode v2.4.2"; exit 0; fi\n[ "$1" = models ] && [ "$2" = --standalone ] || exit 2\n[ "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 ] && [ "$OPENCODE_DISABLE_MODELS_FETCH" = 1 ] && [ -r "$OPENCODE_CONFIG" ] || exit 3\nprintf "%s\\n" "Loading models..." "vendor/model" "vendor/model"\n', { mode: 0o755 });
+      expect(await listCliModels("opencode", { bin, env: { HOME: dir, PATH: "/usr/bin:/bin" } })).toMatchObject({
+        engine: "opencode", models: [{ id: "vendor/model", label: "vendor/model", efforts: [] }],
+        recommended: { model: "vendor/model" }, recommendedFast: { model: "vendor/model" },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

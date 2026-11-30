@@ -8,13 +8,13 @@ import {
   type ModelsDTO,
   type PlanSaveResponse,
   type HumanItemDTO,
+  RUNNER_NAMES,
   type RunnerDTO,
 } from "../../shared/api";
 import { api } from "../api";
 import { useResource, useStatus, useToast, toFailure } from "../state";
 import { Spinner } from "./controls";
 
-const RUNNER_NAMES: Record<RunnerDTO, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
 
 interface PlanForm {
   title: string;

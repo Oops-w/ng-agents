@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ModelsDTO, StatusDTO } from "../src/shared/api";
+import type { ModelsDTO, RunnerDTO, StatusDTO } from "../src/shared/api";
 import { ModelSwitch } from "../src/web/components/models";
 import { RefreshProvider } from "../src/web/state";
 
@@ -65,12 +65,23 @@ function sampleModels(workerSel: ModelsDTO["roles"]["worker"] = { mode: "inherit
       fast: { model: "gpt-6-codex", label: "GPT-6 Codex", effort: "low" },
     },
   };
+  const openCodeCat = {
+    ...codexCat,
+    engine: "opencode" as const,
+    models: [{ id: "opencode/flash-free", label: "Flash Free", efforts: ["low", "high"] }],
+    recommended: { model: "opencode/flash-free", label: "Flash Free", effort: "high" },
+    recommendedFast: { model: "opencode/flash-free", label: "Flash Free", effort: "low" },
+    effective: {
+      strong: { model: "opencode/flash-free", label: "Flash Free", effort: "high" },
+      fast: { model: "opencode/flash-free", label: "Flash Free", effort: "low" },
+    },
+  };
   const workerEff = workerSel.mode === "custom"
     ? {
         runner: workerSel.runner,
         choice: {
-          model: workerSel.model ?? "gpt-6-codex",
-          label: "GPT-6 Codex",
+          model: workerSel.model ?? (workerSel.runner === "opencode" ? "opencode/flash-free" : "gpt-6-codex"),
+          label: workerSel.runner === "opencode" ? "Flash Free" : "GPT-6 Codex",
           effort: workerSel.effort ?? "xhigh",
         },
         inherited: false,
@@ -80,7 +91,7 @@ function sampleModels(workerSel: ModelsDTO["roles"]["worker"] = { mode: "inherit
   return {
     available: true,
     engine: "claude",
-    runners: ["claude", "codex"],
+    runners: ["claude", "codex", "opencode"],
     models: claudeCat.models,
     recommended: claudeCat.recommended,
     recommendedFast: claudeCat.recommendedFast,
@@ -88,7 +99,7 @@ function sampleModels(workerSel: ModelsDTO["roles"]["worker"] = { mode: "inherit
     error: null,
     selection: claudeCat.selection,
     effective: claudeCat.effective,
-    catalogs: { claude: claudeCat, codex: codexCat },
+    catalogs: { claude: claudeCat, codex: codexCat, opencode: openCodeCat },
     roles: {
       desk: { mode: "inherit" },
       project: { mode: "inherit" },
@@ -133,7 +144,7 @@ it("lets the owner configure per-role runner, model and effort in the model pane
             ? { mode: "inherit" }
             : {
                 mode: "custom",
-                runner: body["runner"] as "claude" | "codex",
+                runner: body["runner"] as RunnerDTO,
                 ...(typeof body["model"] === "string" ? { model: body["model"] } : {}),
                 ...(typeof body["effort"] === "string" ? { effort: body["effort"] } : {}),
               },
@@ -163,11 +174,19 @@ it("lets the owner configure per-role runner, model and effort in the model pane
   await selectValue("执行分身 推理强度", "low");
   expect(document.body.textContent).toContain("Codex · GPT-6 Codex · low");
 
+  await selectValue("执行分身 Runner", "opencode");
+  await selectValue("执行分身 模型", "opencode/flash-free");
+  await selectValue("执行分身 推理强度", "high");
+  expect(document.body.textContent).toContain("OpenCode · Flash Free · high");
+
   await selectValue("执行分身 Runner", "");
   expect(puts).toEqual([
     { role: "worker", mode: "custom", runner: "codex" },
     { role: "worker", mode: "custom", runner: "codex", model: "gpt-6-codex" },
     { role: "worker", mode: "custom", runner: "codex", model: "gpt-6-codex", effort: "low" },
+    { role: "worker", mode: "custom", runner: "opencode" },
+    { role: "worker", mode: "custom", runner: "opencode", model: "opencode/flash-free" },
+    { role: "worker", mode: "custom", runner: "opencode", model: "opencode/flash-free", effort: "high" },
     { role: "worker", mode: "inherit" },
   ]);
 });

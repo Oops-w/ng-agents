@@ -311,3 +311,14 @@ describe("createModelSettings", () => {
     expect(src.calls).toHaveLength(1);
   });
 });
+
+it("persists an OpenCode model and native variant separately and reloads them without querying the CLI again", async () => {
+  const { settings, src, make, dataDir } = setup({ engine: "opencode" });
+  src.plan.push([{ id: "opencode/flash-free", label: "Flash Free", efforts: ["low", "high", "max"] }]);
+  await settings.catalog();
+  expect(() => settings.select("fast", { mode: "fixed", model: "opencode/flash-free", effort: "xhigh" })).toThrow(/does not offer/);
+  settings.select("fast", { mode: "fixed", model: "opencode/flash-free", effort: "high" });
+  expect(stored(dataDir)).toMatchObject({ opencode: { fast: { mode: "fixed", model: "opencode/flash-free", effort: "high" } } });
+  expect(make().view().effective.fast).toEqual({ model: "opencode/flash-free", effort: "high" });
+  expect(src.calls).toEqual(["opencode"]);
+});

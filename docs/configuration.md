@@ -19,9 +19,10 @@
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `NG_AGENT_RUNNERS` | 自动探测全部已安装 CLI | 逗号分隔的启用引擎列表（可选 `claude`、`codex`、`agy`），按顺序排列，首个为初始全局默认（例：`NG_AGENT_RUNNERS=claude,codex`） |
-| `NG_AGENT_BACKEND` | `auto` | 未设置 `NG_AGENT_RUNNERS` 时生效，用于限定单个引擎（`auto \| claude \| codex \| agy`） |
+| `NG_AGENT_RUNNERS` | 自动探测全部已安装 CLI | 逗号分隔的启用引擎列表（可选 `claude`、`codex`、`agy`、`opencode`），按顺序排列，首个为初始全局默认（例：`NG_AGENT_RUNNERS=claude,codex`） |
+| `NG_AGENT_BACKEND` | `auto` | 未设置 `NG_AGENT_RUNNERS` 时生效，用于限定单个引擎（`auto \| claude \| codex \| agy \| opencode`） |
 | `NG_CLAUDE_BIN` / `NG_CODEX_BIN` / `NG_AGY_BIN` | `claude` / `codex` / `agy` | 自定义各 CLI 引擎的可执行文件路径 |
+| `NG_OPENCODE_BIN` | `opencode` | OpenCode（v2.4.2 起）的可执行文件。未指定时先查 `PATH`，再查 `$HOME/.opencode/bin/opencode` |
 | `NG_<CLI>_MODEL_STRONG` / `NG_<CLI>_MODEL_FAST` | 自动跟随 CLI 推荐 | 为单个 CLI 指定初始主力或轻量模型（例如 `NG_CLAUDE_MODEL_FAST=haiku`）；通过网页或控制面修改后会持久化到数据目录并优先生效 |
 | `NG_CLI_DEBUG` | 未设置 | 设为 `1` 时在服务端日志输出 CLI 进程的启动参数、工作目录与退出信息 |
 
@@ -35,7 +36,7 @@
 
 ## 多 Runner 与按层级模型配置
 
-启动时，工作台会自动探测本机已安装的 CLI Runner（`claude`、`codex`、`agy`），全部启用并以首个已安装 CLI 作为初始全局默认。
+启动时按 `claude → codex → agy → opencode` 探测，启用已安装且兼容的 Runner。未保存全局默认时使用顺序中的第一个。
 
 打开网页右上角 **「Runner 与模型默认配置」** 面板（或通过外部助手的 `get_models` / `configure_models` 工具），可以进行两层配置，修改会持久化保存到 `NG_DESK_DATA_DIR`（`default-runner.json`、`models.json`、`role-models.json`）：
 
@@ -58,6 +59,23 @@
    - `start_project`、`propose_project`、`dispatch`、`spawn_cell` 等工具说明中会自动列出各层级当前默认值，以及所有已启用 Runner 的可用模型和推理强度。
    - 派生新节点时可选填 `runner`、`model`、`effort`：全不填则跟随对应层级默认；也可单独传 `runner`、`effort` 或组合指定，方便在多阶段任务中按阶段切换执行配置。
    - 修改配置不会打断正在运行的回合；已存在且未固定参数的节点将在下次唤醒时按新配置运行。
+
+### 使用 OpenCode 跑后台分身
+
+```sh
+NG_AGENT_RUNNERS=opencode \
+  NG_OPENCODE_MODEL_STRONG=opencode/deepseek-v4.1-flash-free \
+  NG_OPENCODE_MODEL_FAST=opencode/deepseek-v4.1-flash-free \
+  pnpm start
+```
+
+OpenCode 的模型 ID 为 `provider/model`。在工作台中分别选择模型和该模型实际提供的推理强度；启动时合成 `--model provider/model#variant`（例如 `opencode/deepseek-v4.1-flash-free#high`）。模型目录来自短命的本机私有进程，不发推理请求；若模型 API 不可用，则列出 CLI 返回的模型 ID，不填猜测的强度。主力优先可用的高能力模型，轻量优先 Flash、Mini、Haiku 等轻模型。
+
+每回合通过 stdin 交付输入，OpenCode 在私有进程中运行。保留 `HOME`、XDG 登录与会话数据、provider 环境变量；只从全局 `opencode.json(c)` 带入 provider 相关配置。不会加载项目的 OpenCode 配置，也不会从项目或用户全局配置加载 MCP 和插件。项目的 `AGENTS.md` 不再自动注入，分身按工作目录的适用范围显式读取。回合结束删除临时配置，不写回用户配置。
+
+只读分身可读工作区和其他宿主路径，并调用其获准的 `ng_*` 内核工具；OpenCode 的代理权限和工具策略同时拒绝写、编辑和 shell。写入和编辑共用 OpenCode 的 `edit` 权限；获准的 `shell` 直接在宿主机运行，不是 OS 沙箱。这里支持的是**后台 Runner**，不是 OpenCode 的外部 `ng-desk` 安装套件。
+
+一般唤醒沿用原会话；原会话不存在时用工作台历史重建。插话会停掉正在运行的 OpenCode 回合，再在同一会话中处理补充指示。
 
 ## 权限模型与安全边界
 
@@ -85,5 +103,14 @@ pnpm start
 # 完整提交前验证（类型检查 + 全量测试 + 构建）
 pnpm typecheck && pnpm test && pnpm build
 ```
+
+实机验证（会调用真实模型）：
+
+```sh
+NG_LIVE_CLI=opencode NG_OPENCODE_MODEL_FAST=opencode/deepseek-v4.1-flash-free pnpm test --project @ng/loop cli-live
+NG_LIVE_OPENCODE_DESK=1 pnpm test --project @ng/gtd-desk opencode-live
+```
+
+第二条使用安装器路径、临时 XDG 目录及临时 HTTP 端口；可另设 `NG_LIVE_OPENCODE_DESK_CODEX_BIN` 指向 Codex 来实测跨 Runner 切换。
 
 如需将日常使用的 Antigravity 或 Codex 接入本机工作台，请继续阅读 [外部助手接入指南](../apps/gtd-desk/main-agent/ng-desk/README.md)。

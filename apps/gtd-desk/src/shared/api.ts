@@ -13,7 +13,7 @@
 //   messages / control / trigger (always 200, the outcome — not_found included — is in the body), and the two
 //   version-protected saves (409 with ArtifactSaveResponse / PlanSaveResponse).
 
-import type { HumanItem, ProjectProposal, HumanDecision } from "@ng/protocol";
+import type { CliEngine, HumanItem, ProjectProposal, HumanDecision } from "@ng/protocol";
 
 export type HumanDecisionRequest = HumanDecision;
 export interface HumanItemsResponse {
@@ -199,7 +199,13 @@ export interface ModelChoiceDTO {
  */
 export type ModelSelectionDTO = { mode: "auto" } | { mode: "fixed"; model: string; effort?: string };
 export type ModelTierDTO = "strong" | "fast";
-export type RunnerDTO = "claude" | "codex" | "agy";
+export type RunnerDTO = CliEngine;
+export const RUNNER_NAMES: Readonly<Record<RunnerDTO, string>> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Antigravity",
+  opencode: "OpenCode",
+};
 export type CellRoleDTO = "desk" | "project" | "worker" | "hub" | "checker" | "sensor";
 export type RoleModelSelectionDTO =
   | { mode: "inherit" }
@@ -500,7 +506,7 @@ export interface TopologyNodeDTO {
   processorType: "llm" | "code";
   /** The box at the bottom of the right pane accepts text for this node (false: script probes, archived cells). */
   canChat: boolean;
-  /** "claude" | "codex" | "agy" | "api"; null for a script. */
+  /** Runner ID; null for a script. */
   engine: string | null;
   /** An explicit model and effort chosen at launch. */
   modelOverride?: { model: string; effort?: string };

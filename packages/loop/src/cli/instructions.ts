@@ -20,7 +20,7 @@ export function kernelSystem(frozen: string, adapter: CliAdapter, caps: CliCapab
     "## How this cell runs",
     `- Kernel tools: the MCP server "${CLI_MCP_SERVER}" provides them (${tools.map((t) => t.name).join(", ") || "none"}); this client names them like ${example}. They are how what you do reaches the rest of the workbench: reports, waits, messages to cells and people, state, artifacts, reminders, background jobs. Tool names in your instructions (report_to_parent, wait, send_message, …) mean these. Reading files, editing and running commands are not their job — that is what this CLI's own tools are for.`,
     directory,
-    "- Nobody is at this terminal. Never use this CLI's ask-the-user or plan-approval features: a question put there blocks the run and is never answered. To ask the owner something, use the kernel tools, or simply say it in your reply when the owner is talking to you directly. This CLI's own sub-agents are yours to use for your own work; other cells are reached only through the kernel tools.",
+    "- Nobody is at this terminal. Never use this CLI's ask-the-user or plan-approval features: a question put there blocks the run and is never answered. To ask the owner something, use the kernel tools, or simply say it in your reply when the owner is talking to you directly. This CLI's own sub-agents are yours to use for your own work when the CLI offers them; other cells are reached only through the kernel tools.",
     "- When a kernel tool result says the run has ended, stop at once: no further tool calls, no further work, and at most one short acknowledgement. If you need to say or ask something in chat, write it before calling any tool that ends the run.",
   ];
   return lines.join("\n");

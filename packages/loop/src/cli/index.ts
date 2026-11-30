@@ -17,6 +17,7 @@ export { startToolBridge, MCP_SHIM_PATH, MCP_PROTOCOL_VERSIONS, type ToolBridge,
 export {
   cliEnvironment,
   detectCli,
+  resolveCliBin,
   parseAgentBackend,
   resolveAgentBackend,
   resolveAgentBackendFromEnv,
@@ -24,11 +25,13 @@ export {
   cliModelsFromEnv,
   CLI_ENV_DROP,
   DEFAULT_CLI_BINS,
+  OPENCODE_MIN_VERSION,
   type AgentBackendSetting,
 } from "./env";
 export { claudeAdapter, claudeArgs, claudeBuiltinTools } from "./adapters/claude";
 export { codexAdapter, codexArgs, codexSandboxMode, WORKBENCH_AGENT_PLUGIN } from "./adapters/codex";
 export { agyAdapter, agyArgs, agyPermissionAllowed } from "./adapters/agy";
+export { opencodeAdapter, opencodeArgs } from "./adapters/opencode";
 export { kernelSystem } from "./instructions";
 export { renderTranscript, tailText, freshPrompt, forkNoteIndex, FORK_NOTE_PREFIX } from "./render";
 export {
@@ -52,6 +55,7 @@ export {
   parseClaudeModels,
   parseCodexModels,
   parseAgyModels,
+  parseOpenCodeModels,
   preferredEffort,
   recommendFast,
   fastRecommendation,

@@ -5,8 +5,8 @@ describe("CLI selection", () => {
   it("discovers all installed CLIs in order and uses the first as default", () => {
     const choice = selectBackend({}, { detect: engine => engine !== "claude" });
     expect(choice.engine).toBe("codex");
-    expect(choice.runners).toEqual(["codex", "agy"]);
-    expect(Object.keys(choice.kernelOptions.cli ?? {})).toEqual(["codex", "agy"]);
+    expect(choice.runners).toEqual(["codex", "agy", "opencode"]);
+    expect(Object.keys(choice.kernelOptions.cli ?? {})).toEqual(["codex", "agy", "opencode"]);
   });
 
   it("checks the configured binary and passes its tier models", () => {
@@ -31,4 +31,15 @@ describe("CLI selection", () => {
     expect(() => selectBackend({ NG_AGENT_RUNNERS: "codex,unknown" }, { detect: () => true })).toThrow(/unknown runner/);
     expect(() => selectBackend(env, { detect: (engine) => engine === "codex" })).toThrow(/NG_CLAUDE_BIN/);
   });
+});
+
+it("selects OpenCode from the ordered allowlist and passes its runtime configuration", () => {
+  const env = { NG_AGENT_RUNNERS: "opencode,codex", NG_OPENCODE_BIN: "/tools/opencode", NG_OPENCODE_MODEL_STRONG: "opencode-go/pro" };
+  const choice = selectBackend(env, { detect: (engine, bin) => engine === "codex" || bin === "/tools/opencode" });
+  expect(choice).toMatchObject({
+    engine: "opencode", runners: ["opencode", "codex"],
+    kernelOptions: { agentBackend: "opencode", cli: { opencode: { bin: "/tools/opencode", models: { strong: "opencode-go/pro" }, env } } },
+  });
+  expect(() => selectBackend(env, { detect: (_, bin) => bin === "codex" })).toThrow(/NG_OPENCODE_BIN/);
+  expect(() => selectBackend({}, { detect: () => false })).toThrow(/opencode/);
 });

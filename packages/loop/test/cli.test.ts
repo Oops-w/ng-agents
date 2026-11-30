@@ -114,11 +114,13 @@ function systemTexts(s: Setup): string[] {
       ? log.filter((e) => e.type === "claude_system").map((e) => e["text"])
       : s.fake.engine === "codex"
         ? log.filter((e) => e.type === "codex_config").map((e) => e["developerInstructions"])
-        : log.filter((e) => e.type === "acp_session").map((e) => e["systemPrompt"]);
+        : s.fake.engine === "opencode"
+          ? log.filter((e) => e.type === "opencode_config").map((e) => e["system"])
+          : log.filter((e) => e.type === "acp_session").map((e) => e["systemPrompt"]);
   return texts.filter((t): t is string => typeof t === "string");
 }
 
-const ENGINES: CliEngine[] = ["claude", "codex", "agy"];
+const ENGINES: CliEngine[] = ["claude", "codex", "agy", "opencode"];
 
 describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
   it("runs a kernel tool through the MCP bridge, mirrors the transcript and records the session (read-only cell)", async () => {
@@ -166,6 +168,10 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
       expect(argv).toContain('approval_policy="never"');
       expect(argv).toContain('default_tools_approval_mode="approve"');
       expect(argv).toContain("--ignore-rules");
+    } else if (engine === "opencode") {
+      expect(launch.argv.slice(1)).toEqual(["run", "--standalone", "--archived", "--format", "json", "--thinking", "--agent", "ng-runner", "--title", "ng-agents"]);
+      expect(s.fake.log().find((e) => e.type === "opencode_config")).toMatchObject({ pwd: s.root });
+      expect(ev.filter((e) => e.kind === "tool_call").map((e) => e.name)).toEqual(["set_state", "read"]);
     } else {
       expect(launch.argv.slice(1)).toEqual(["acp"]);
       const perm = s.fake.log().find((e) => e.type === "permission");
@@ -178,7 +184,9 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
     expect(tools).not.toContain("bash");
     expect(tools).not.toContain("job_start"); // job tools need bash, which a read-only cell lacks
     // secrets and kernel configuration never reach the CLI — only the mark that a workbench cell started it
-    for (const e of s.fake.log().filter((x) => x.type === "argv")) expect(e["envNames"]).toEqual([WORKBENCH_CELL_ENV]);
+    for (const e of s.fake.log().filter((x) => x.type === "argv")) {
+      expect((e["envNames"] as string[]).sort()).toEqual(engine === "opencode" ? ["ANTHROPIC_API_KEY", WORKBENCH_CELL_ENV] : [WORKBENCH_CELL_ENV]);
+    }
   });
 
 
@@ -207,6 +215,11 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
       expect(argv[argv.indexOf("-s") + 1]).toBe("danger-full-access");
       expect(argv.join(" ")).not.toContain("network_access=false");
       expect(argv).not.toContain("--ignore-rules");
+    } else if (engine === "opencode") {
+      expect(argv).not.toContain("--auto");
+      expect(s.fake.log().find((e) => e.type === "opencode_config")!["permissions"]).toEqual(expect.arrayContaining([
+        { action: "edit", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "allow" },
+      ]));
     } else {
       expect(argv).not.toContain("--sandbox");
       // an edit outside the cwd is the owner's machine: allowed for a writing host cell
@@ -225,7 +238,7 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
     // the cell's frozen system text first, then the kernel's note
     expect(system!.startsWith("You are a test cell.\n\n## How this cell runs\n")).toBe(true);
     expect(system).toContain('- Kernel tools: the MCP server "ng" provides them (');
-    expect(system).toContain(`this client names them like ${engine === "agy" ? "mcp_ng_" : "mcp__ng__"}`);
+    expect(system).toContain(`this client names them like ${engine === "agy" ? "mcp_ng_" : engine === "opencode" ? "ng_" : "mcp__ng__"}`);
     // nobody is at the terminal: the CLI's ask-the-user / plan-approval features are ruled out
     expect(system).toContain("- Nobody is at this terminal. Never use this CLI's ask-the-user or plan-approval features");
     expect(system).toContain("To ask the owner something, use the kernel tools");
@@ -361,6 +374,9 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
       const cfg = s.fake.log().filter((e) => e.type === "codex_config");
       expect(cfg[0]!["developerInstructions"]).toContain("You are a test cell.");
       expect(cfg[1]!["developerInstructions"]).toBeNull();
+    } else if (engine === "opencode") {
+      expect(l2!.argv).toEqual(expect.arrayContaining(["--session", rec.sessionId]));
+      expect(systemTexts(s)).toEqual([expect.stringContaining("You are a test cell."), expect.stringContaining("You are a test cell.")]);
     } else {
       const sessions = s.fake.log().filter((e) => e.type === "acp_session");
       expect(sessions[0]).toMatchObject({ method: "session/new" });
@@ -419,7 +435,7 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
     expect(ev.some((e) => e.kind === "system_note" && e.text.includes("use the other repo"))).toBe(true);
     expect(ev.some((e) => e.kind === "assistant_text" && e.text === "steered!")).toBe(true);
     expect(s.fake.prompts()[1]).toContain("use the other repo");
-    if (engine === "codex") {
+    if (engine === "codex" || engine === "opencode") {
       // no live input: interrupted and resumed with the steer text
       expect(launches(s).map((l) => l.session?.mode ?? "fresh")).toEqual(["fresh", "resume"]);
     } else {
@@ -689,7 +705,7 @@ describe.each(ENGINES)("CLI loop with a fake %s", (engine) => {
     expect(await runOf(s, child)).toBe("completed");
     const l = launches(s)[1]!;
     const prompt = s.fake.prompts()[1]!;
-    if (engine === "agy") {
+    if (engine === "agy" || engine === "opencode") {
       expect(l.session).toBeUndefined();
       expect(prompt).toContain("parent's answer"); // rendered history instead
     } else {

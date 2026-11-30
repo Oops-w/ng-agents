@@ -49,7 +49,7 @@ async function waitFor(cond: () => boolean, what: string, ms = 10_000): Promise<
   }
 }
 
-const ENGINES: CliEngine[] = ["claude", "codex", "agy"];
+const ENGINES: CliEngine[] = ["claude", "codex", "agy", "opencode"];
 
 describe.each(ENGINES)("follow-ups with a fake %s", (engine) => {
   it("a message that arrives mid-turn is delivered when the turn ends by itself — on the same session, without interrupting anything", async () => {
@@ -80,11 +80,12 @@ describe.each(ENGINES)("follow-ups with a fake %s", (engine) => {
     expect(said.indexOf("working on the first thing")).toBeGreaterThanOrEqual(0);
     expect(said.indexOf("first thing done")).toBeGreaterThan(said.indexOf("working on the first thing"));
     expect(said.indexOf("follow-up handled too")).toBeGreaterThan(said.indexOf("first thing done"));
-    // One session throughout: live input for claude/agy, a resume of the same thread for codex (which has none).
+    // One session throughout: live input for claude/agy, a resume of the same session for Codex and OpenCode.
     const sessions = new Set(log.filter((e) => e.type === "prompt").map((e) => e["session"]));
     expect(sessions.size).toBe(1);
-    expect(s.fake.launches()).toHaveLength(engine === "codex" ? 2 : 1);
+    expect(s.fake.launches()).toHaveLength(engine === "codex" || engine === "opencode" ? 2 : 1);
     if (engine === "codex") expect(s.fake.launches()[1]).toContain("resume");
+    if (engine === "opencode") expect(s.fake.launches()[1]).toContain("--session");
   });
 
   it("a steer is the urgent channel: codex and agy cut the turn short, claude queues it on its live input — and it always reaches the model", async () => {

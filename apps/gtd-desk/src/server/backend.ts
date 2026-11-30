@@ -2,9 +2,10 @@ import type { KernelOptions } from "@ng/cell";
 import {
   cliBinsFromEnv,
   cliModelsFromEnv,
-  DEFAULT_CLI_BINS,
+  resolveCliBin,
   detectCli,
   parseAgentBackend,
+  OPENCODE_MIN_VERSION,
 } from "@ng/loop";
 import { CLI_ENGINES, type CliEngine } from "@ng/protocol";
 
@@ -33,7 +34,7 @@ export function selectBackend(env: Env, opts: SelectBackendOptions = {}): Backen
     throw new BackendConfigError(err instanceof Error ? err.message : String(err));
   }
   const bins = cliBinsFromEnv(env);
-  const binOf = (engine: CliEngine) => bins[engine] ?? DEFAULT_CLI_BINS[engine];
+  const binOf = (engine: CliEngine) => resolveCliBin(engine, { bin: bins[engine], env });
   const probe = opts.detect ?? ((engine: CliEngine, bin: string) => detectCli(engine, { bin, env }) !== null);
   const seen = new Map<CliEngine, boolean>();
   const installed = (engine: CliEngine) => {
@@ -56,11 +57,12 @@ export function selectBackend(env: Env, opts: SelectBackendOptions = {}): Backen
     runners.push(setting);
   }
   const engine = runners[0];
-  if (!engine) throw new BackendConfigError("请安装 claude、codex 或 agy 后再启动工作台");
+  if (!engine) throw new BackendConfigError(`请安装 CLI（${CLI_ENGINES.join("、")}）后再启动工作台`);
   const cli: NonNullable<KernelOptions["cli"]> = {};
   for (const runner of runners) {
     if (!installed(runner)) {
-      throw new BackendConfigError(`${list === undefined ? "NG_AGENT_BACKEND" : "NG_AGENT_RUNNERS"}: "${binOf(runner)} --version" does not run (install it or set NG_${runner.toUpperCase()}_BIN)`);
+      const requirement = runner === "opencode" ? ` (OpenCode ${OPENCODE_MIN_VERSION} or newer)` : "";
+      throw new BackendConfigError(`${list === undefined ? "NG_AGENT_BACKEND" : "NG_AGENT_RUNNERS"}: "${binOf(runner)} --version" does not run a supported CLI${requirement}; install it or set NG_${runner.toUpperCase()}_BIN`);
     }
     const models = cliModelsFromEnv(runner, env);
     cli[runner] = { bin: binOf(runner), ...(models ? { models } : {}), env };

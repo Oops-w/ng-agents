@@ -7,6 +7,7 @@ import {
   type ModelsDTO,
   type ModelTierDTO,
   type RoleModelSelectionDTO,
+  RUNNER_NAMES,
   type RunnerDTO,
   type SetModelRequest,
   type SetRoleModelRequest,
@@ -40,7 +41,6 @@ const ROLES: Array<{ key: CellRoleDTO; label: string; hint: string; tier: ModelT
 const AUTO = "";
 const INHERIT = "";
 const DEFAULT_EFFORT = "";
-const RUNNER_NAMES: Record<RunnerDTO, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
 
 /** "Opus 5.5 · xhigh" */
 function choiceText(c: ModelChoiceDTO | null | undefined): string | null {

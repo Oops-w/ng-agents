@@ -1,7 +1,13 @@
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import type { CliEngine } from "@ng/protocol";
-import { cliEnvironment, DEFAULT_CLI_BINS } from "./env";
+import { cliEnvironment, detectCli, OPENCODE_MIN_VERSION, resolveCliBin } from "./env";
+import { openCodeConfigEnv, openCodeIsolation } from "./adapters/opencode-config";
+import { spawnCli } from "./process";
 
 /**
  * The models a CLI agent offers, asked from the CLI itself — never a list kept in this repository: the catalogue and
@@ -12,6 +18,7 @@ import { cliEnvironment, DEFAULT_CLI_BINS } from "./env";
  * - Codex: `codex debug models` prints the catalogue as JSON, with a `priority` (1 = shown first).
  * - Antigravity: `agy models` prints `id<TAB>label` lines; the reasoning effort is part of the id
  *   (`gemini-4-carbon-high`), so the variants of one family are folded into one model with efforts.
+ * - OpenCode: the private server's model API supplies provider IDs and native variant IDs without a prompt.
  */
 
 export interface CliModelInfo {
@@ -53,7 +60,7 @@ export const sortEfforts = (efforts: readonly string[]) => [...new Set(efforts.m
  * offers below that. The levels above xhigh ("max", "ultra") are for the owner to choose deliberately.
  */
 export function preferredEffort(efforts: readonly string[]): string | undefined {
-  const sorted = sortEfforts(efforts);
+  const sorted = [...new Set(efforts)].sort((a, b) => rank(a) - rank(b));
   if (sorted.length === 0) return undefined;
   const cap = rank("xhigh");
   const within = sorted.filter((e) => rank(e) <= cap);
@@ -215,9 +222,9 @@ export interface ListCliModelsOptions {
   now?: () => number;
 }
 
-function run(bin: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<string> {
+function run(bin: string, args: string[], env: Record<string, string>, timeoutMs: number, cwd = tmpdir()): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { env, cwd: tmpdir(), timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { env, cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error(`${bin} ${args.join(" ")} failed: ${String(stderr || err.message).trim().slice(0, 300)}`));
       else resolve(stdout);
     });
@@ -286,15 +293,112 @@ function claudeInitialize(bin: string, env: Record<string, string>, timeoutMs: n
   });
 }
 
+const OPENCODE_ID = /^[\w.-]+\/[^\s#]+$/;
+const FLAGSHIP_NAME = /(?:^|[\W_])(?:opus|pro|large|frontier|gpt)(?:[\W_]|$)/i;
+const isFree = (m: CliModelInfo) => /-free$/i.test(m.id);
+
+function openCodeParsed(models: CliModelInfo[]): ParsedModels {
+  // Rank only available models: prefer full-size models and known flagship lines, not a static model ID.
+  const strength = (m: CliModelInfo) => Number(!isLight(m)) * 4 + Number(!isFree(m)) * 2 + Number(FLAGSHIP_NAME.test(m.id));
+  const strong = [...models].sort((a, b) => strength(b) - strength(a))[0];
+  const recommended = recommend(models, strong?.id);
+  const fast = [...models].sort((a, b) => Number(isFree(b)) - Number(isFree(a)));
+  return { models, recommended, recommendedFast: recommendFast(fast, recommended) };
+}
+
+/** OpenCode `GET /api/model` JSON, or the ID-only fallback from `opencode models --standalone`. */
+export function parseOpenCodeModels(value: unknown): ParsedModels {
+  const models = new Map<string, CliModelInfo>();
+  if (typeof value === "string") {
+    for (const line of value.split("\n")) {
+      const id = line.trim();
+      if (OPENCODE_ID.test(id)) models.set(id, { id, label: id, efforts: [] });
+    }
+  } else {
+    const entries = asRecord(value)["data"];
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const m = asRecord(entry);
+      const provider = str(m["providerID"]);
+      const model = str(m["id"]);
+      if (!provider || !model || m["enabled"] === false) continue;
+      const id = `${provider}/${model}`;
+      if (!OPENCODE_ID.test(id)) continue;
+      const variants = m["variants"];
+      const ids = Array.isArray(variants) ? variants.map((v) => str(asRecord(v)["id"])).filter((v): v is string => Boolean(v)) : [];
+      models.set(id, { id, label: str(m["name"]) ?? id, efforts: [...new Set(ids)].sort((a, b) => rank(a) - rank(b)) });
+    }
+  }
+  return openCodeParsed([...models.values()]);
+}
+
+async function openCodeMetadata(bin: string, env: Record<string, string>, cwd: string, timeoutMs: number): Promise<ParsedModels | null> {
+  const password = randomUUID();
+  const signal = AbortSignal.timeout(timeoutMs);
+  let listening!: (url: string) => void;
+  const address = new Promise<string>((resolve) => { listening = resolve; });
+  const proc = spawnCli([bin, "serve", "--hostname", "127.0.0.1", "--port", "0"], {
+    cwd, env: { ...env, OPENCODE_PASSWORD: password },
+    onLine(line) {
+      const url = /^server listening on (http:\/\/127\.0\.0\.1:\d+)\s*$/.exec(line)?.[1];
+      if (url) listening(url);
+    },
+  });
+  proc.endInput();
+  try {
+    const url = await Promise.race([
+      address,
+      proc.exited.then(() => null),
+      delay(timeoutMs, null, { signal, ref: false }).catch(() => null),
+    ]);
+    if (!url) return null;
+    const route = new URL("/api/model", url);
+    route.searchParams.set("location[directory]", cwd);
+    const headers = { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` };
+    // The model location loads asynchronously; a one-shot CLI API request can return an empty snapshot.
+    while (!signal.aborted && proc.child.exitCode === null && proc.child.signalCode === null) {
+      const res = await fetch(route, { headers, signal, redirect: "error" });
+      if (!res.ok) return null;
+      const list = parseOpenCodeModels(await res.json());
+      if (list.models.length > 0) return list;
+      await delay(150, undefined, { signal });
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await proc.kill(3_000);
+    await proc.exited;
+  }
+}
+
+async function openCodeModels(bin: string, env: Record<string, string>, timeoutMs: number): Promise<ParsedModels> {
+  const dir = mkdtempSync(join(tmpdir(), "ng-opencode-models-"));
+  const file = join(dir, "opencode.json");
+  const deadline = Date.now() + timeoutMs;
+  try {
+    writeFileSync(file, JSON.stringify({ policies: openCodeIsolation() }), { mode: 0o600 });
+    const isolated = { ...env, ...openCodeConfigEnv(file, dir, env), OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    const list = await openCodeMetadata(bin, isolated, dir, Math.min(5_000, Math.max(1, Math.floor(timeoutMs / 2))));
+    return list ?? parseOpenCodeModels(await run(bin, ["models", "--standalone"], isolated, Math.max(1, deadline - Date.now()), dir));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** Ask the CLI for its models. Rejects when the CLI cannot be run or answers nothing usable. */
 export async function listCliModels(engine: CliEngine, opts: ListCliModelsOptions = {}): Promise<CliModelCatalog> {
-  const bin = opts.bin ?? DEFAULT_CLI_BINS[engine];
-  const env = cliEnvironment(opts.env ?? process.env);
+  const bin = resolveCliBin(engine, opts);
+  if (engine === "opencode" && !detectCli(engine, { bin, env: opts.env })) {
+    throw new Error(`OpenCode ${OPENCODE_MIN_VERSION} or newer is required ("${bin}" does not report a supported version)`);
+  }
+  const env = cliEnvironment(opts.env ?? process.env, { engine });
   const timeoutMs = opts.timeoutMs ?? 45_000;
   let list: ParsedModels;
   if (engine === "claude") list = parseClaudeModels(await claudeInitialize(bin, env, timeoutMs, opts.exitGraceMs ?? 10_000));
   else if (engine === "codex") list = parseCodexModels(JSON.parse(await run(bin, ["debug", "models"], env, timeoutMs)));
-  else list = parseAgyModels(await run(bin, ["models"], env, timeoutMs));
+  else if (engine === "agy") list = parseAgyModels(await run(bin, ["models"], env, timeoutMs));
+  else if (engine === "opencode") list = await openCodeModels(bin, env, timeoutMs);
+  else throw new Error(`Unknown CLI engine: ${engine satisfies never}`);
   if (list.models.length === 0) throw new Error(`${bin} listed no models`);
   return { engine, ...list, fetchedAt: (opts.now ?? Date.now)() };
 }

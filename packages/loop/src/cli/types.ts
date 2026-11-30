@@ -64,6 +64,8 @@ export interface LaunchRequest {
   /** Private per-Run directory (0700) for generated config files. */
   tmpDir: string;
   extraArgs: readonly string[];
+  /** Filtered login environment, for adapters that need to stage a private configuration. */
+  env?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -72,6 +74,12 @@ export interface LaunchRequest {
  */
 export interface CliDriver {
   readonly argv: readonly string[];
+  /** Private configuration for this leg, overlaid on the filtered process environment. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Optional metadata-only probe for CLIs that otherwise silently recreate a deleted session. */
+  readonly sessionProbe?: { argv: readonly string[]; isMissing(line: string): boolean };
+  /** For protocols whose terminal result is known only after stdout and the process have closed. */
+  onExit?(exit: { code: number | null; signal: NodeJS.Signals | null }): CliEvent[];
   /** Called once the process is spawned (e.g. write the first user message, or the ACP handshake). */
   start(io: DriverIO): void;
   onLine(line: string, io: DriverIO): CliEvent[];

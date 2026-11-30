@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createModelSettings } from "@ng/cell";
-import { CLI_SESSION_KEY, type CliModelCatalog, type CliModelInfo, type CliSessionRecord } from "@ng/loop";
+import { CLI_SESSION_KEY, detectCli, type CliModelCatalog, type CliModelInfo, type CliSessionRecord } from "@ng/loop";
 import { installFakeCli } from "@ng/loop/testing";
 import { ManualClock, NgError, type CliEngine } from "@ng/protocol";
 import type { ApiError, ModelsDTO, StatusDTO, TopologyDTO } from "../src/shared/api";
@@ -453,7 +453,7 @@ describe("runner selection", () => {
   it("an enabled Claude Code no work goes to is not started for its models, until an explicit refresh or a role takes it", async () => {
     // A throw-away Claude Code process can spend the owner's login (see claudeInitialize), so nothing starts one unasked.
     const clock = new ManualClock(T0);
-    const calls: Record<CliEngine, number> = { claude: 0, codex: 0, agy: 0 };
+    const calls: Record<CliEngine, number> = { claude: 0, codex: 0, agy: 0, opencode: 0 };
     const fetch = async (engine: CliEngine): Promise<CliModelCatalog> => {
       calls[engine]++;
       return { engine, models: [OPUS, SONNET], recommended: { model: "opus", effort: "xhigh" }, fetchedAt: clock.now() };
@@ -479,7 +479,7 @@ describe("runner selection", () => {
 
   it("caches catalogue fetch failures within cooldown so describeRunnerOptions does not repeatedly block", async () => {
     const clock = new ManualClock(T0);
-    const calls: Record<CliEngine, number> = { claude: 0, codex: 0, agy: 0 };
+    const calls: Record<CliEngine, number> = { claude: 0, codex: 0, agy: 0, opencode: 0 };
     const fetch = async (engine: CliEngine): Promise<CliModelCatalog> => {
       calls[engine]++;
       if (engine === "codex") throw new Error("codex: not logged in");
@@ -629,4 +629,19 @@ describe("createModelSwitch", () => {
     await sw.set({ tier: "strong", mode: "fixed", model: "gpt-6-mini" });
     expect(sw.label()).toBe("GPT-6 mini");
   });
+});
+
+it("switches Desk to OpenCode's real protocol fixture and exposes native model variants", async () => {
+  const dir = tempDir("open-models");
+  const open = installFakeCli(dir, "opencode");
+  const d = await bootDesk({
+    env: { ...open.env, NG_AGENT_RUNNERS: "opencode", NG_OPENCODE_BIN: open.bin },
+    detectCli: (engine, bin) => detectCli(engine, { bin, env: open.env }) !== null,
+  });
+  const m = await d.get<ModelsDTO>("/api/models");
+  expect(m).toMatchObject({ engine: "opencode", runners: ["opencode"], recommended: { model: "opencode-go/probe-pro", effort: "xhigh" } });
+  const valid = await put(d, { engine: "opencode", tier: "strong", mode: "fixed", model: "opencode/probe-flash-free", effort: "high" });
+  expect(valid.status).toBe(200);
+  expect((await d.get<StatusDTO>("/api/status")).model).toBe("Probe Flash Free · high");
+  expect((await put(d, { engine: "opencode", tier: "fast", mode: "fixed", model: "opencode/probe-flash-free", effort: "max" })).status).toBe(400);
 });
