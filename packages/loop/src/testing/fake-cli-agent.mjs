@@ -93,7 +93,13 @@ function mcpClient(server) {
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const list = await request("tools/list", {});
     const tools = list.result?.tools ?? [];
-    log({ type: "mcp_ready", protocolVersion: init.result?.protocolVersion, tools: tools.map((t) => t.name), descriptions: Object.fromEntries(tools.map((t) => [t.name, t.description])) });
+    log({
+      type: "mcp_ready",
+      protocolVersion: init.result?.protocolVersion,
+      tools: tools.map((t) => t.name),
+      descriptions: Object.fromEntries(tools.map((t) => [t.name, t.description])),
+      toolBytes: Object.fromEntries(tools.map((t) => [t.name, Buffer.byteLength(JSON.stringify(t))])),
+    });
     return list.result?.tools ?? [];
   })();
   return {

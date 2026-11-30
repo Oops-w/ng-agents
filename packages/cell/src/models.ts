@@ -256,6 +256,30 @@ export function createModelSettings(opts: ModelSettingsOptions): ModelSettings {
 }
 
 const DESCRIBE_WAIT_MS = 3_000;
+// agy can drop a tool whose serialized definition exceeds 10 KB. Leave room for its own description and schema.
+const RUNNER_OPTIONS_JSON_BYTES = 2_048;
+const ROLE_DEFAULT_JSON_BYTES = 96;
+
+function jsonTextBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text)) - 2; // Count escapes and UTF-8, excluding the surrounding quotes.
+}
+
+function describeCatalog(engine: CliEngine, models: readonly CliModelInfo[], budget: number): string {
+  const prefix = `- ${engine}: `;
+  if (!models.length) return `${prefix}model list unavailable, omit model and effort`;
+
+  let line = prefix;
+  for (const [index, { id, efforts }] of models.entries()) {
+    const separator = index ? "; " : "";
+    const choice = `${JSON.stringify(id)}${efforts.length ? ` (effort: ${efforts.map((effort) => JSON.stringify(effort)).join(", ")})` : ""}`;
+    const candidate = `${line}${separator}${choice}`;
+    if (jsonTextBytes(index === models.length - 1 ? candidate : `${candidate}; …`) > budget) {
+      return `${line}${separator}…`;
+    }
+    line = candidate;
+  }
+  return line;
+}
 
 export function createRunnerSettings(opts: {
   dataDir: string;
@@ -456,20 +480,22 @@ export function createRunnerSettings(opts: {
       const listed = listedUnprompted();
       const lists = await Promise.all(runners.map(async (engine) => {
         // A runner not asked unprompted shows the list it already has, if any, instead of starting its CLI.
-        const list = listed.includes(engine) ? await catalog(engine, DESCRIBE_WAIT_MS) : modelSettings(engine)?.view().catalog;
-        const models = list?.models ?? [];
-        const choices = models.map(({ id, efforts }) => `${JSON.stringify(id)}${efforts.length ? ` (effort: ${efforts.map((effort) => JSON.stringify(effort)).join(", ")})` : ""}`);
-        return `- ${engine}: ${choices.join("; ") || "model list unavailable, omit model and effort"}`;
+        return listed.includes(engine) ? await catalog(engine, DESCRIBE_WAIT_MS) : modelSettings(engine)?.view().catalog;
       }));
       const roleSummary = CELL_ROLES.map((role) => {
         const eff = effectiveForRole(role);
         if (!eff) return `${role}=none`;
+        const runner = `${role}=${eff.runner}`;
         const modelPart = eff.choice ? ` (${eff.choice.model}${eff.choice.effort ? ` · ${eff.choice.effort}` : ""})` : "";
-        return `${role}=${eff.runner}${modelPart}`;
+        const choice = `${runner}${modelPart}`;
+        return jsonTextBytes(choice) <= ROLE_DEFAULT_JSON_BYTES ? choice : `${runner} (…)`;
       }).join(", ");
+      const summary = `Optional runner overrides for new model-backed cells. Default runner: ${current}. Role defaults: ${roleSummary}. Omit all fields to follow the role defaults. Pass runner alone to use its configured model, effort alone or with runner to tune the default model, or model to pin an exact ID. See workbench model settings for full catalogs and role defaults.`;
+      // Give each runner space even when another runner has a much larger catalog.
+      const perRunner = Math.floor((RUNNER_OPTIONS_JSON_BYTES - jsonTextBytes(summary)) / runners.length) - jsonTextBytes("\n");
       return [
-        `Optional runner overrides for new model-backed cells. Default runner: ${current}. Role defaults: ${roleSummary}. Omit all fields to follow the workbench's role defaults; pass runner alone to use that runner's default model; pass effort alone (or runner + effort) to keep the default model while tuning reasoning effort; pass model (with optional runner and effort) to pin an exact model.`,
-        ...lists,
+        summary,
+        ...runners.map((engine, i) => describeCatalog(engine, lists[i]?.models ?? [], perRunner)),
       ].join("\n");
     },
     async resolve({ runner, model, effort }: RunnerSelection, target?: RunnerSelectionTarget): Promise<RunnerOverride> {

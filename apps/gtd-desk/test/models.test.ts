@@ -240,6 +240,86 @@ describe("without a CLI backend", () => {
 });
 
 describe("runner selection", () => {
+  it("keeps agy launch tools below 8,000 bytes with a large OpenCode catalog", async () => {
+    const bins = tempDir("catalog-bins");
+    const catalog = Array.from({ length: 75 }, (_, i): CliModelInfo => ({
+      id: `opencode/provider-${i}/reasoning-model-推理${i}${i === 45 ? "长".repeat(100) : ""}`,
+      label: `Reasoning model ${i}`,
+      efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+    }));
+    const first = catalog[0]!;
+    const last = catalog.at(-1)!;
+    const workerArgs = { title: "核对", instruction: "检查记录", runner: "opencode", model: last.id };
+    const agy = installFakeCli(bins, "agy", [
+      { actions: [{ mcp: "start_project", args: { title: "记录", outcome: "核对记录", brief: "核对项目记录" } }] },
+      { actions: [
+        { mcp: "dispatch", args: { ...workerArgs, effort: "invalid" } },
+        { mcp: "dispatch", args: { ...workerArgs, effort: "high" } },
+      ] },
+    ]);
+    const opencode = installFakeCli(bins, "opencode", [{ actions: [{ text: "已核对" }] }]);
+    const clock = new ManualClock(T0);
+    const d = await bootRealDesk({
+      clock,
+      env: { NG_AGENT_RUNNERS: "agy,opencode,codex,claude", NG_AGY_BIN: agy.bin, NG_OPENCODE_BIN: opencode.bin },
+      detectCli: () => true,
+      kernel: {
+        cli: { agy: { bin: agy.bin, env: agy.env }, opencode: { bin: opencode.bin, env: opencode.env } },
+        modelSwitch: {
+          fetch: async (engine) => {
+            const models = engine === "opencode" ? catalog : [OPUS, SONNET];
+            return { engine, models, recommended: { model: models[0]!.id, effort: "high" }, fetchedAt: clock.now() };
+          },
+        },
+      },
+    });
+    const longDefault = catalog[45]!.id;
+    expect((await put(d, { role: "sensor", mode: "custom", runner: "opencode", model: longDefault })).status).toBe(200);
+    await d.post("/api/cells/desk/messages", { text: "直接立项核对记录", clientId: "large-catalog" });
+    await d.kernel.idle();
+
+    const listings = agy.log().filter((entry) => entry.type === "mcp_ready");
+    const [desk, project] = listings.map((entry) => entry["toolBytes"] as Record<string, number>);
+    for (const [name, bytes] of Object.entries({
+      start_project: desk?.start_project,
+      propose_project: desk?.propose_project,
+      add_hub: desk?.add_hub,
+      add_source: desk?.add_source,
+      spawn_cell: desk?.spawn_cell,
+      dispatch: project?.dispatch,
+    })) {
+      expect(bytes, name).toBeLessThan(8_000);
+    }
+    const descriptions = listings[0]?.["descriptions"] as Record<string, string>;
+    expect(descriptions.start_project).toContain("Default runner: agy");
+    expect(descriptions.start_project).toContain(`- opencode: "${first.id}" (effort:`);
+    expect(descriptions.start_project).toContain("See workbench model settings");
+    expect(descriptions.start_project).not.toContain(last.id);
+    expect(descriptions.start_project).toContain('- codex: "opus"');
+    expect(descriptions.start_project).toContain("- claude: model list unavailable");
+    expect(descriptions.start_project).toContain("sensor=opencode (…)");
+
+    const tools = await d.get<{ tools: Array<{ name: string; description: string; inputSchema: unknown }> }>("/api/agent/tools");
+    for (const name of ["create_project", "spawn_cell"]) {
+      const tool = tools.tools.find((t) => t.name === name)!;
+      expect(Buffer.byteLength(JSON.stringify(tool)), name).toBeLessThan(8_000);
+      expect(tool.description).toContain(`- opencode: "${first.id}"`);
+      expect(tool.description).not.toContain(last.id);
+    }
+    const settings = await d.get<ModelsDTO>("/api/models");
+    expect(settings.catalogs.opencode?.models).toEqual(catalog);
+    expect(settings.effectiveRoles.sensor?.choice?.model).toBe(longDefault);
+    const created = d.kernel.listCells({ parentId: "desk" }).find((cell) => cell.preset === "project")!;
+    expect(d.kernel.listCells({ parentId: created.id }).map((cell) => cell.spec.processor)).toEqual([
+      expect.objectContaining({ engine: "opencode", model: last.id, effort: "high" }),
+    ]);
+    expect(agy.log().filter((entry) => entry.type === "mcp_result" && entry.name === "dispatch")).toMatchObject([
+      { isError: true, text: expect.stringContaining('does not offer effort "invalid"') },
+      { isError: false },
+    ]);
+    expect(opencode.prompts()).toHaveLength(1);
+  });
+
   it("advertises real options to launch tools and routes the desk, project and worker with their chosen models", async () => {
     const dataDir = tempDir("runners-data");
     const bins = tempDir("runners-bin");
